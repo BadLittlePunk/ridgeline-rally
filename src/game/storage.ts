@@ -1,0 +1,113 @@
+// Local persistence: profile, settings, personal records, achievements and unlocks.
+import { CarLook, DEFAULT_LOOK, BodyKind, WheelStyle, Accessory } from '../vehicle/carModel';
+import type { RunData } from './ghost';
+
+export interface Settings {
+  quality: 'low' | 'medium' | 'high';
+  volume: number;
+  fov: number;
+  showGhost: boolean;
+  ghostTarget: 'pb' | 'wr' | 'custom' | 'none';
+  units: 'kmh' | 'mph';
+  showMinimap: boolean;
+}
+
+export interface Profile {
+  id: string;
+  name: string;
+  look: CarLook;
+  achievements: Record<string, number>; // id -> unlocked timestamp
+  stats: { races: number; finishes: number; dailies: string[]; driftDistance: number; maxAir: number; boosts: number; biomes: string[]; shortcuts: number; crashes: number; multiFinishes: number; ghostsBeaten: number };
+  friends: { id: string; name: string }[];
+}
+
+export interface Record_ { best: number; splits: number[]; date: string; }
+
+const K = (s: string) => 'ridgeline:' + s;
+const load = <T>(k: string, d: T): T => { try { const v = localStorage.getItem(K(k)); return v ? { ...d, ...JSON.parse(v) } : d; } catch { return d; } };
+const save = (k: string, v: unknown) => { try { localStorage.setItem(K(k), JSON.stringify(v)); } catch { /* quota */ } };
+
+function randomName() {
+  const a = ['Swift', 'Dusty', 'Turbo', 'Pine', 'Rally', 'Gravel', 'Misty', 'Sunny', 'Ridge', 'Drifty', 'Rapid', 'Lucky'];
+  const b = ['Fox', 'Otter', 'Hawk', 'Badger', 'Lynx', 'Moose', 'Hare', 'Falcon', 'Wolf', 'Goat'];
+  return a[Math.floor(Math.random() * a.length)] + b[Math.floor(Math.random() * b.length)] + Math.floor(Math.random() * 90 + 10);
+}
+
+export const store = {
+  settings: load<Settings>('settings', { quality: 'high', volume: 0.6, fov: 70, showGhost: true, ghostTarget: 'pb', units: 'kmh', showMinimap: true }),
+  profile: load<Profile>('profile', {
+    id: crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2),
+    name: randomName(), look: { ...DEFAULT_LOOK }, achievements: {},
+    stats: { races: 0, finishes: 0, dailies: [], driftDistance: 0, maxAir: 0, boosts: 0, biomes: [], shortcuts: 0, crashes: 0, multiFinishes: 0, ghostsBeaten: 0 },
+    friends: [],
+  }),
+  saveSettings() { save('settings', this.settings); },
+  saveProfile() { save('profile', this.profile); },
+  record(seed: string): Record_ | null { try { const v = localStorage.getItem(K('rec:' + seed)); return v ? JSON.parse(v) : null; } catch { return null; } },
+  setRecord(seed: string, r: Record_) { save('rec:' + seed, r); },
+  ghost(seed: string): RunData | null { try { const v = localStorage.getItem(K('ghost:' + seed)); return v ? JSON.parse(v) : null; } catch { return null; } },
+  setGhost(seed: string, g: RunData) { save('ghost:' + seed, g); },
+  localBoard(seed: string): { name: string; time: number; id: string; date: string }[] {
+    try { return JSON.parse(localStorage.getItem(K('board:' + seed)) || '[]'); } catch { return []; }
+  },
+  addLocalBoard(seed: string, e: { name: string; time: number; id: string; date: string }) {
+    const b = this.localBoard(seed).filter(x => x.id !== e.id || x.time < e.time);
+    if (!b.some(x => x.id === e.id)) b.push(e);
+    b.sort((a, c) => a.time - c.time);
+    save('board:' + seed, b.slice(0, 50));
+  },
+};
+// ensure stats shape after upgrades
+store.profile.stats = { ...{ races: 0, finishes: 0, dailies: [], driftDistance: 0, maxAir: 0, boosts: 0, biomes: [], shortcuts: 0, crashes: 0, multiFinishes: 0, ghostsBeaten: 0 }, ...store.profile.stats };
+store.profile.friends ??= [];
+store.saveProfile();
+
+// ------------------------------------------------------------------ achievements
+export interface Achievement { id: string; name: string; desc: string; check: (p: Profile) => boolean; }
+export const ACHIEVEMENTS: Achievement[] = [
+  { id: 'first_finish', name: 'First Finish', desc: 'Finish any race', check: p => p.stats.finishes >= 1 },
+  { id: 'daily_1', name: 'Daily Driver', desc: 'Complete a daily challenge', check: p => p.stats.dailies.length >= 1 },
+  { id: 'daily_3', name: 'Regular', desc: 'Complete 3 different daily challenges', check: p => p.stats.dailies.length >= 3 },
+  { id: 'daily_7', name: 'Devoted', desc: 'Complete 7 different daily challenges', check: p => p.stats.dailies.length >= 7 },
+  { id: 'drift_500', name: 'Sideways', desc: 'Drift 500 m in total', check: p => p.stats.driftDistance >= 500 },
+  { id: 'drift_3k', name: 'Drift King', desc: 'Drift 3 km in total', check: p => p.stats.driftDistance >= 3000 },
+  { id: 'air_2', name: 'Frequent Flyer', desc: 'Stay airborne for 2 seconds', check: p => p.stats.maxAir >= 2 },
+  { id: 'boost_20', name: 'Pad Hopper', desc: 'Hit 20 boost pads', check: p => p.stats.boosts >= 20 },
+  { id: 'shortcut', name: 'Pathfinder', desc: 'Take a hidden shortcut', check: p => p.stats.shortcuts >= 1 },
+  { id: 'biomes_4', name: 'Explorer', desc: 'Race in 4 different biomes', check: p => p.stats.biomes.length >= 4 },
+  { id: 'races_10', name: 'Road Warrior', desc: 'Start 10 races', check: p => p.stats.races >= 10 },
+  { id: 'ghost', name: 'Ghostbuster', desc: 'Beat a ghost to the finish', check: p => p.stats.ghostsBeaten >= 1 },
+  { id: 'multi', name: 'Social Racer', desc: 'Finish a multiplayer race', check: p => p.stats.multiFinishes >= 1 },
+  { id: 'crash_25', name: 'Bumper Cars', desc: 'Have 25 big impacts', check: p => p.stats.crashes >= 25 },
+];
+
+export function checkAchievements(): Achievement[] {
+  const p = store.profile, got: Achievement[] = [];
+  for (const a of ACHIEVEMENTS) if (!p.achievements[a.id] && a.check(p)) { p.achievements[a.id] = Date.now(); got.push(a); }
+  if (got.length) store.saveProfile();
+  return got;
+}
+
+// ------------------------------------------------------------------ garage items (cosmetic only)
+export interface Item<T> { id: T; name: string; req?: string; }
+export const BODIES: Item<BodyKind>[] = [
+  { id: 'hatch', name: 'Pip Hatch' }, { id: 'coupe', name: 'Dart Coupé', req: 'first_finish' },
+  { id: 'wagon', name: 'Ramble Wagon', req: 'daily_3' }, { id: 'pickup', name: 'Haul Pickup', req: 'drift_500' },
+  { id: 'van', name: 'Bumble Van', req: 'air_2' },
+];
+export const WHEELS: Item<WheelStyle>[] = [
+  { id: 'classic', name: 'Classic Hubcap' }, { id: 'steelie', name: 'Steelies' },
+  { id: 'sport', name: 'Sport Spokes', req: 'shortcut' }, { id: 'offroad', name: 'Trail Grippers', req: 'biomes_4' },
+];
+export const TRAILS: Item<CarLook['trail']>[] = [
+  { id: 'none', name: 'None' }, { id: 'smoke', name: 'Smoke Puff', req: 'drift_500' },
+  { id: 'sparkle', name: 'Sparkles', req: 'boost_20' }, { id: 'rainbow', name: 'Rainbow', req: 'ghost' }, { id: 'fire', name: 'Flames', req: 'daily_7' },
+];
+export const ACCESSORIES: Item<Accessory>[] = [
+  { id: 'none', name: 'None' }, { id: 'roofrack', name: 'Roof Rack' }, { id: 'roofbox', name: 'Roof Box' },
+  { id: 'spoiler', name: 'Ducktail Spoiler', req: 'first_finish' }, { id: 'flag', name: 'Antenna Flag', req: 'multi' },
+  { id: 'bullbar', name: 'Bull Bar', req: 'crash_25' }, { id: 'lightbar', name: 'Light Bar', req: 'races_10' },
+];
+export const PAINTS = [0xf2b632, 0xef6a4c, 0x3d9be9, 0x4fbf6a, 0xf4f1e8, 0x2f2f38, 0xb85cd6, 0xff8fb1, 0x2ec4b6, 0xe8503a, 0x8a6a4a, 0x9fb4c8];
+
+export const isUnlocked = (req?: string) => !req || !!store.profile.achievements[req];

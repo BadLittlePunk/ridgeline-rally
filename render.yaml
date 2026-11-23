@@ -1,0 +1,17 @@
+# Render Blueprint: one free web service that serves the game and runs the
+# leaderboard / multiplayer server. Deploy via Render dashboard > New > Blueprint.
+services:
+  - type: web
+    name: ridgeline-rally
+    runtime: node
+    plan: free
+    buildCommand: npm install --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      # Optional but recommended: a free Postgres connection string (Neon or Supabase)
+      # so leaderboards survive restarts. Leave empty to use the local file.
+      - key: DATABASE_URL
+        sync: false

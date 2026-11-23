@@ -1,0 +1,721 @@
+// Procedural world generation: terrain height field, road network, checkpoints,
+// ramps, boost pads, shortcuts and validation. Pure data — no rendering here.
+import { Biome, BIOMES, BIOME_ORDER, BiomeId, Surface } from './biomes';
+import { Noise2D, RNG, clamp, hashString, lerp, smoothstep } from './rng';
+
+export interface RoadSample {
+  x: number; y: number; z: number;
+  tx: number; tz: number;      // unit tangent (xz)
+  s: number;                   // arc length along branch
+  w: number;                   // half width
+  surface: Surface;
+  bridge: number;              // 0..1 bridge weight
+  tunnel: boolean;
+  grade: number;
+}
+
+export interface Road {
+  id: number;
+  kind: 'main' | 'shortcut';
+  samples: RoadSample[];
+  length: number;
+  joinA: number; joinB: number;   // for shortcuts: main-road sample indices they connect
+}
+
+export interface Ramp { x: number; y: number; z: number; dx: number; dz: number; len: number; width: number; height: number; }
+export interface Pad { x: number; y: number; z: number; dx: number; dz: number; }
+export interface Checkpoint { x: number; y: number; z: number; dx: number; dz: number; halfWidth: number; s: number; sampleIndex: number; }
+
+export interface NearestRoad {
+  found: boolean;
+  road: number;
+  seg: number;
+  t: number;
+  dist: number;     // unsigned lateral distance
+  side: number;     // signed lateral offset
+  y: number; w: number; bridge: number; tunnel: boolean; surface: Surface;
+  s: number;
+  tx: number; tz: number;
+}
+
+export interface GroundHit { h: number; nx: number; ny: number; nz: number; surface: Surface; onRoad: boolean; water: boolean; }
+
+const SAMPLE_SPACING = 4;
+export const PLAY_HALF = 900;         // play area half-size (m)
+export const WORLD_HALF = 3200;       // visual terrain extent
+
+export interface WorldOptions { seed: string; biome?: BiomeId; }
+
+export class World {
+  readonly seedStr: string;
+  readonly seed: number;
+  readonly biome: Biome;
+  readonly noise: Noise2D;
+  readonly noise2: Noise2D;
+  roads: Road[] = [];
+  checkpoints: Checkpoint[] = [];
+  ramps: Ramp[] = [];
+  pads: Pad[] = [];
+  patches: { road: number; a: number; b: number; surface: Surface }[] = [];
+  attempts = 0;
+  validation: string[] = [];
+
+  // layout parameters
+  private riverAngle = 0; private riverOffset = 0; private riverAmp = 0;
+  private hasRiver = true;
+  private lakes: { x: number; z: number; r: number; d: number }[] = [];
+  private coastDir = { x: 1, z: 0 };
+  private mountainDir = 0;
+
+  // road lookup grid
+  private gridCell = 24;
+  private gridN = 0;
+  private gridOrigin = 0;
+  private grid: Int32Array[] = [];
+  private segRoad: number[] = [];
+  private segIdx: number[] = [];
+  private maxInfluence = 34;
+
+  constructor(opts: WorldOptions) {
+    this.seedStr = opts.seed;
+    this.seed = hashString(opts.seed);
+    const r0 = new RNG(this.seed);
+    const biomeId = opts.biome ?? BIOME_ORDER[Math.floor(r0.next() * BIOME_ORDER.length)];
+    this.biome = BIOMES[biomeId];
+    this.noise = new Noise2D(this.seed ^ 0x1234);
+    this.noise2 = new Noise2D(this.seed ^ 0xabcdef);
+    this.generate();
+  }
+
+  // ---------------------------------------------------------------- terrain
+  baseHeight(x: number, z: number): number {
+    const b = this.biome, n = this.noise;
+    const d = Math.sqrt(x * x + z * z);
+    let h = b.hill * (n.fbm(x / 520, z / 520, 5) * 0.9 + (n.ridged(x / 300 + 11, z / 300 - 7, 4) - 0.45) * 0.55);
+    // gentle valley floor near the centre of play area keeps routes drivable
+    const core = smoothstep(PLAY_HALF * 1.0, PLAY_HALF * 0.35, d);
+    h *= lerp(1, 0.8, core);
+    h += b.hill * 0.42 + 6; // keep most land above the water table
+
+    // enormous outer mountains
+    const ang = Math.atan2(z, x);
+    const ringStart = PLAY_HALF * (0.95 + 0.25 * this.noise2.noise(Math.cos(ang) * 2 + 5, Math.sin(ang) * 2));
+    let m = smoothstep(ringStart, ringStart + 900, d);
+    if (b.coast) {
+      const side = (x * this.coastDir.x + z * this.coastDir.z) / (d + 1e-3);
+      m *= smoothstep(0.3, -0.4, side);
+    }
+    const ridges = 0.35 + 0.85 * n.ridged(x / 800 + 3, z / 800 + 9, 6);
+    h += b.mountain * m * ridges;
+    // a few closer foothill peaks
+    h += b.mountain * 0.35 * smoothstep(PLAY_HALF * 0.6, PLAY_HALF * 1.1, d) * Math.max(0, n.ridged(x / 380 - 4, z / 380 + 2, 4) - 0.55) * 2.2;
+
+    if (b.id === 'desert') {
+      // mesas: terrace the land
+      const step = 13;
+      const tq = Math.floor(h / step) * step;
+      const f = (h - tq) / step;
+      h = lerp(h, tq + step * smoothstep(0.35, 0.65, f), 0.75);
+    }
+    if (b.id === 'highland') {
+      h += 18 * Math.max(0, n.ridged(x / 160, z / 160, 3) - 0.6) * 3;
+    }
+
+    // coast: land falls into the sea
+    if (b.coast) {
+      const side = x * this.coastDir.x + z * this.coastDir.z;
+      const s = smoothstep(PLAY_HALF * 0.55, PLAY_HALF * 1.15, side + 90 * this.noise2.noise(x / 400, z / 400));
+      h = lerp(h, b.waterLevel - 26, s);
+    }
+
+    // river
+    if (this.hasRiver) {
+      const ca = Math.cos(this.riverAngle), sa = Math.sin(this.riverAngle);
+      const u = x * ca + z * sa, v = -x * sa + z * ca;
+      const vc = this.riverOffset + this.riverAmp * this.noise2.fbm(u / 650, 3.3, 3);
+      const dv = Math.abs(v - vc);
+      const k = 1 - smoothstep(12, 60, dv);
+      if (k > 0) h = lerp(h, Math.min(h, b.waterLevel - 5), k * smoothstep(PLAY_HALF * 2.2, PLAY_HALF * 1.4, d));
+    }
+    for (const L of this.lakes) {
+      const dl = Math.hypot(x - L.x, z - L.z);
+      const k = 1 - smoothstep(L.r * 0.45, L.r, dl + 18 * this.noise2.noise(x / 60, z / 60));
+      if (k > 0) h = lerp(h, Math.min(h, b.waterLevel - L.d), k);
+    }
+    return h;
+  }
+
+  /** Terrain height including road carving. visual=true sinks the road bed slightly. */
+  height(x: number, z: number, visual = false): number {
+    const b = this.baseHeight(x, z);
+    const nr = this.nearestRoad(x, z, this.maxInfluence);
+    if (!nr.found) return b;
+    return this.carve(b, nr, visual);
+  }
+
+  carve(b: number, nr: NearestRoad, visual: boolean): number {
+    const shortcut = this.roads[nr.road].kind === 'shortcut';
+    const inner = nr.w + (nr.tunnel && visual ? 5.5 : 1.8);
+    const fall = nr.tunnel ? 9 : shortcut ? 9 : 17;
+    const t = 1 - smoothstep(inner, inner + fall, nr.dist);
+    if (t <= 0) return b;
+    let target = nr.y - (visual ? 0.22 : 0);
+    if (nr.bridge > 0) {
+      const under = Math.min(b, nr.y - 2.5);
+      target = lerp(target, under, smoothstep(0.15, 0.85, nr.bridge));
+    }
+    return lerp(b, target, t);
+  }
+
+  // ---------------------------------------------------------------- queries
+  private _nr: NearestRoad = { found: false, road: 0, seg: 0, t: 0, dist: 0, side: 0, y: 0, w: 0, bridge: 0, tunnel: false, surface: 'asphalt', s: 0, tx: 1, tz: 0 };
+
+  nearestRoad(x: number, z: number, maxDist: number, out: NearestRoad = this._nr): NearestRoad {
+    out.found = false;
+    const gi = Math.floor((x - this.gridOrigin) / this.gridCell), gj = Math.floor((z - this.gridOrigin) / this.gridCell);
+    if (gi < 0 || gj < 0 || gi >= this.gridN || gj >= this.gridN) return out;
+    const list = this.grid[gj * this.gridN + gi];
+    if (!list) return out;
+    let best = Infinity;
+    for (let k = 0; k < list.length; k++) {
+      const seg = list[k];
+      const road = this.roads[this.segRoad[seg]];
+      const i = this.segIdx[seg];
+      const a = road.samples[i], c = road.samples[i + 1];
+      const dx = c.x - a.x, dz = c.z - a.z;
+      const L2 = dx * dx + dz * dz;
+      let t = ((x - a.x) * dx + (z - a.z) * dz) / L2;
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      const px = a.x + dx * t, pz = a.z + dz * t;
+      const ex = x - px, ez = z - pz;
+      const d = Math.sqrt(ex * ex + ez * ez);
+      // prefer the road that we are "inside" when roads overlap at junctions
+      const w = lerp(a.w, c.w, t);
+      if (d >= maxDist) continue;
+      const score = d - w;
+      {
+        if (out.found && score >= best) continue;
+        best = score;
+        out.found = true;
+        out.road = this.segRoad[seg]; out.seg = i; out.t = t; out.dist = d;
+        const tx = a.tx + (c.tx - a.tx) * t, tz = a.tz + (c.tz - a.tz) * t;
+        const tl = Math.hypot(tx, tz) || 1;
+        out.tx = tx / tl; out.tz = tz / tl;
+        out.side = ex * (-out.tz) + ez * out.tx; // right-hand normal (-tz, tx)
+        out.y = a.y + (c.y - a.y) * t;
+        out.w = w;
+        out.bridge = a.bridge + (c.bridge - a.bridge) * t;
+        out.tunnel = a.tunnel && c.tunnel;
+        out.surface = t < 0.5 ? a.surface : c.surface;
+        out.s = a.s + (c.s - a.s) * t;
+      }
+    }
+    return out;
+  }
+
+  private _gh: GroundHit = { h: 0, nx: 0, ny: 1, nz: 0, surface: 'grass', onRoad: false, water: false };
+  private _nr2: NearestRoad = { ...this._nr };
+
+  /** Ground surface under (x,z) for an object currently at height y. */
+  ground(x: number, z: number, y: number, out: GroundHit = this._gh): GroundHit {
+    const nr = this.nearestRoad(x, z, this.maxInfluence, this._nr2);
+    const base = this.baseHeight(x, z);
+    let h = nr.found ? this.carve(base, nr, false) : base;
+    out.onRoad = false;
+    out.water = false;
+    let deck = false;
+    if (nr.found && nr.dist < nr.w + (nr.bridge > 0.3 ? 1.1 : 0.6) && y > nr.y - 3) {
+      if (nr.y > h - 0.05) { h = nr.y; deck = true; }
+      out.onRoad = true;
+    }
+    // normal
+    if (deck) {
+      // road normal from its grade + gentle crown
+      const road = this.roads[nr.road];
+      const sm = road.samples[nr.seg];
+      const g = sm.grade;
+      const len = Math.sqrt(1 + g * g);
+      out.nx = -nr.tx * g / len; out.ny = 1 / len; out.nz = -nr.tz * g / len;
+    } else {
+      const e = 0.8;
+      const hx = this.heightFast(x + e, z, nr) - this.heightFast(x - e, z, nr);
+      const hz = this.heightFast(x, z + e, nr) - this.heightFast(x, z - e, nr);
+      const nx = -hx, ny = 2 * e, nz = -hz;
+      const l = Math.sqrt(nx * nx + ny * ny + nz * nz);
+      out.nx = nx / l; out.ny = ny / l; out.nz = nz / l;
+    }
+    // ramps
+    for (const r of this.ramps) {
+      const lx = x - r.x, lz = z - r.z;
+      const a = lx * r.dx + lz * r.dz;
+      if (a < 0 || a > r.len) continue;
+      const bb = lx * -r.dz + lz * r.dx;
+      if (Math.abs(bb) > r.width / 2) continue;
+      const f = a / r.len;
+      const rh = r.y + r.height * Math.pow(f, 1.35);
+      if (rh > h && y > rh - 1.6) {
+        h = rh;
+        const slope = r.height * 1.35 * Math.pow(Math.max(f, 0.02), 0.35) / r.len;
+        const l = Math.sqrt(1 + slope * slope);
+        out.nx = -r.dx * slope / l; out.ny = 1 / l; out.nz = -r.dz * slope / l;
+        out.onRoad = true;
+        nr.surface = 'asphalt';
+      }
+    }
+    out.h = h;
+    if (out.onRoad) {
+      out.surface = this.surfaceOnRoad(nr);
+    } else {
+      out.surface = this.offroadSurface(h, out.ny);
+    }
+    if (h < this.biome.waterLevel - 0.3 && !out.onRoad) out.water = true;
+    return out;
+  }
+
+  private heightFast(x: number, z: number, nrHint: NearestRoad): number {
+    const b = this.baseHeight(x, z);
+    if (!nrHint.found) return b;
+    const nr = this.nearestRoad(x, z, this.maxInfluence, this._nr3);
+    return nr.found ? this.carve(b, nr, false) : b;
+  }
+  private _nr3: NearestRoad = { ...this._nr };
+
+  surfaceOnRoad(nr: NearestRoad): Surface {
+    for (const p of this.patches) {
+      if (p.road === nr.road && nr.seg >= p.a && nr.seg <= p.b) return p.surface;
+    }
+    return nr.surface;
+  }
+
+  offroadSurface(h: number, ny: number): Surface {
+    const b = this.biome;
+    if (ny < 0.72) return 'rock';
+    if (h > 120) return b.peakSurface;
+    if (h < b.waterLevel + 2.2) return b.id === 'snow' ? 'snow' : 'sand';
+    return b.offroad;
+  }
+
+  // ---------------------------------------------------------------- generation
+  private generate() {
+    for (let attempt = 0; attempt < 40; attempt++) {
+      this.attempts = attempt + 1;
+      const rng = new RNG(this.seed + attempt * 7919);
+      this.validation = [];
+      if (this.tryGenerate(rng)) return;
+    }
+    // fall back to the last attempt even if imperfect (should never happen)
+    console.warn('World generation fell back after attempts', this.validation);
+  }
+
+  private tryGenerate(rng: RNG): boolean {
+    const b = this.biome;
+    this.roads = []; this.ramps = []; this.pads = []; this.checkpoints = []; this.patches = []; this.lakes = [];
+    this.riverAngle = rng.range(0, Math.PI);
+    this.riverOffset = rng.range(-250, 250);
+    this.riverAmp = rng.range(120, 260);
+    this.hasRiver = b.id !== 'desert' || rng.chance(0.4);
+    const ca = rng.range(0, Math.PI * 2);
+    this.coastDir = { x: Math.cos(ca), z: Math.sin(ca) };
+    const nLakes = b.id === 'desert' ? rng.int(0, 1) : rng.int(2, 4);
+
+    // ---- main route through serpentine waypoints
+    const rot = b.coast ? ca + Math.PI / 2 + rng.range(-0.25, 0.25) : rng.range(0, Math.PI * 2);
+    const cr = Math.cos(rot), sr = Math.sin(rot);
+    const nW = rng.int(6, 8);
+    const pts: { x: number; z: number }[] = [];
+    let sign = rng.chance(0.5) ? 1 : -1;
+    const ext = PLAY_HALF * 0.72;
+    for (let i = 0; i < nW; i++) {
+      const f = i / (nW - 1);
+      const u = lerp(-ext, ext, f) + rng.range(-40, 40);
+      let v = sign * rng.range(0.12, 0.55) * ext;
+      if (i === 0 || i === nW - 1) v *= 0.5;
+      sign = -sign;
+      if (rng.chance(0.2)) sign = -sign; // occasional S-bend instead of hairpin
+      const cx = b.coast ? -this.coastDir.x * 110 : 0, cz = b.coast ? -this.coastDir.z * 110 : 0;
+      pts.push({ x: u * cr - v * sr + cx, z: u * sr + v * cr + cz });
+    }
+    // add mid-control perturbation points for winding
+    const ctrl: { x: number; z: number }[] = [];
+    for (let i = 0; i < pts.length; i++) {
+      ctrl.push(pts[i]);
+      if (i < pts.length - 1) {
+        const a = pts[i], c = pts[i + 1];
+        const mx = (a.x + c.x) / 2, mz = (a.z + c.z) / 2;
+        const dx = c.x - a.x, dz = c.z - a.z;
+        const L = Math.hypot(dx, dz);
+        const off = rng.range(-0.22, 0.22) * L;
+        ctrl.push({ x: mx + (-dz / L) * off, z: mz + (dx / L) * off });
+      }
+    }
+    const path = catmull(ctrl, SAMPLE_SPACING);
+    if (!path) { this.validation.push('degenerate path'); return false; }
+    // lakes are placed beside the route, never on it (the river may cross it: that's a bridge)
+    for (let i = 0, tries = 0; i < nLakes && tries < 60; tries++) {
+      const L = { x: rng.range(-PLAY_HALF * 0.85, PLAY_HALF * 0.85), z: rng.range(-PLAY_HALF * 0.85, PLAY_HALF * 0.85), r: rng.range(80, 170), d: rng.range(4, 9) };
+      let ok = true;
+      for (let k = 0; k < path.length; k += 3) if (Math.hypot(path[k].x - L.x, path[k].z - L.z) < L.r + 25) { ok = false; break; }
+      if (ok) { this.lakes.push(L); i++; }
+    }
+    const length = (path.length - 1) * SAMPLE_SPACING;
+    if (length < 1500 || length > 3400) { this.validation.push(`length ${length.toFixed(0)}`); return false; }
+    // bounds
+    for (const p of path) if (Math.abs(p.x) > PLAY_HALF * 0.95 || Math.abs(p.z) > PLAY_HALF * 0.95) { this.validation.push('out of bounds'); return false; }
+
+    const main = this.buildRoad(0, 'main', path, 5.6, b.roadSurface, 0.14, 12);
+    if (!main) return false;
+    this.roads.push(main);
+    if (!this.checkSelfIntersection(main)) { this.validation.push('self intersection'); return false; }
+    // reject routes that are mostly under water/bridges or tunnels
+    let bridgeLen = 0, tunnelLen = 0;
+    for (const s of main.samples) { if (s.bridge > 0.5) bridgeLen++; if (s.tunnel) tunnelLen++; }
+    if (bridgeLen > main.samples.length * 0.25 || tunnelLen > main.samples.length * 0.2) { this.validation.push('too many bridges/tunnels'); return false; }
+    this.buildGrid();
+
+    // ---- shortcuts
+    this.makeShortcuts(rng);
+    this.buildGrid();
+
+    // ---- checkpoints, avoiding shortcut spans (shortcuts must not skip a checkpoint)
+    const ms = main.samples;
+    const nCP = clamp(Math.round(main.length / 300), 5, 9);
+    const blocked = (i: number) => this.roads.some(r => r.kind === 'shortcut' && i >= r.joinA - 3 && i <= r.joinB + 3);
+    for (let k = 1; k <= nCP; k++) {
+      let i = Math.round((k / (nCP + 1)) * (ms.length - 1));
+      let tries = 0;
+      while (blocked(i) && tries < 400) { i += (tries % 2 ? 1 : -1) * tries; tries++; i = clamp(i, 5, ms.length - 6); }
+      if (blocked(i)) continue;
+      const s = ms[i];
+      if (this.checkpoints.some(c => Math.abs(c.sampleIndex - i) < 15)) continue;
+      this.checkpoints.push({ x: s.x, y: s.y, z: s.z, dx: s.tx, dz: s.tz, halfWidth: s.w + 1, s: s.s, sampleIndex: i });
+    }
+    this.checkpoints.sort((a, c) => a.s - c.s);
+    // finish line as final checkpoint
+    const fin = ms[ms.length - 4];
+    this.checkpoints.push({ x: fin.x, y: fin.y, z: fin.z, dx: fin.tx, dz: fin.tz, halfWidth: fin.w + 1, s: fin.s, sampleIndex: ms.length - 4 });
+
+    // ---- ramps and boost pads on straight, gentle sections
+    this.placeFeatures(rng);
+
+    // ---- surface patches (ice on snow roads, mud in forests...)
+    if (b.patch) {
+      const n = rng.int(1, 3);
+      for (let k = 0; k < n; k++) {
+        const a = rng.int(40, ms.length - 60);
+        const len = rng.int(8, 16);
+        if (this.ramps.some(r => r.y && Math.abs(this.sampleIndexAt(r.x, r.z) - a) < len + 6)) continue;
+        this.patches.push({ road: 0, a, b: a + len, surface: b.patch });
+      }
+    }
+    return this.validate();
+  }
+
+  private sampleIndexAt(x: number, z: number): number {
+    const nr = this.nearestRoad(x, z, 30);
+    return nr.found && nr.road === 0 ? nr.seg : -999;
+  }
+
+  private buildRoad(id: number, kind: 'main' | 'shortcut', path: { x: number; z: number }[], w: number, surface: Surface, maxGrade: number, smoothWin: number, endY?: [number, number]): Road | null {
+    const n = path.length;
+    const samples: RoadSample[] = [];
+    const raw = new Float32Array(n);
+    for (let i = 0; i < n; i++) raw[i] = this.baseHeight(path[i].x, path[i].z);
+    // smooth heights
+    let y = boxSmooth(raw, smoothWin);
+    y = boxSmooth(y, Math.round(smoothWin / 2));
+    const minY = this.biome.waterLevel + 2.2;
+    for (let i = 0; i < n; i++) y[i] = Math.max(y[i], minY);
+    if (endY) {
+      // blend to join heights
+      const bl = Math.min(12, Math.floor(n / 3));
+      for (let i = 0; i < n; i++) {
+        const fa = 1 - smoothstep(0, bl, i), fb = smoothstep(n - 1 - bl, n - 1, i);
+        y[i] = lerp(y[i], endY[0], fa);
+        y[i] = lerp(y[i], endY[1], fb);
+      }
+    } else {
+      // flat start/finish
+      for (let i = 0; i < 10; i++) y[i] = y[10];
+    }
+    // grade limit forward + backward
+    const g = maxGrade * SAMPLE_SPACING;
+    for (let pass = 0; pass < 2; pass++) {
+      for (let i = 1; i < n; i++) y[i] = clamp(y[i], y[i - 1] - g, y[i - 1] + g);
+      for (let i = n - 2; i >= 0; i--) y[i] = clamp(y[i], y[i + 1] - g, y[i + 1] + g);
+    }
+    if (endY) { y[0] = endY[0]; y[n - 1] = endY[1]; }
+    for (let i = 0; i < n; i++) {
+      const p0 = path[Math.max(0, i - 1)], p1 = path[Math.min(n - 1, i + 1)];
+      let tx = p1.x - p0.x, tz = p1.z - p0.z;
+      const tl = Math.hypot(tx, tz) || 1; tx /= tl; tz /= tl;
+      const ya = y[Math.max(0, i - 1)], yb = y[Math.min(n - 1, i + 1)];
+      const grade = (yb - ya) / (tl || 1);
+      samples.push({ x: path[i].x, y: y[i], z: path[i].z, tx, tz, s: i * SAMPLE_SPACING, w, surface, bridge: 0, tunnel: false, grade });
+    }
+    // bridges & tunnels
+    const br = new Float32Array(n), tu = new Uint8Array(n);
+    for (let i = 0; i < n; i++) {
+      const s = samples[i];
+      const bh = Math.min(this.baseHeight(s.x, s.z), this.baseHeight(s.x - s.tz * w, s.z + s.tx * w), this.baseHeight(s.x + s.tz * w, s.z - s.tx * w));
+      br[i] = (bh < s.y - 8 || bh < this.biome.waterLevel + 0.3) ? 1 : 0;
+      tu[i] = kind === 'main' && this.baseHeight(s.x, s.z) > s.y + 11 ? 1 : 0;
+    }
+    // dilate & smooth bridge weights
+    const brd = new Float32Array(n);
+    for (let i = 0; i < n; i++) { let m = 0; for (let k = -3; k <= 3; k++) m = Math.max(m, br[clamp(i + k, 0, n - 1)]); brd[i] = m; }
+    const brs = boxSmooth(brd, 3);
+    // tunnels: keep runs of length >= 8
+    let run = 0;
+    for (let i = 0; i <= n; i++) {
+      if (i < n && tu[i]) { run++; continue; }
+      if (run > 0 && run < 8) for (let k = i - run; k < i; k++) tu[k] = 0;
+      run = 0;
+    }
+    for (let i = 0; i < n; i++) { samples[i].bridge = brs[i]; samples[i].tunnel = !!tu[i] && brs[i] < 0.01; }
+    // grade validation
+    for (const s of samples) if (Math.abs(s.grade) > maxGrade * 1.25 + 0.01) { this.validation.push(`grade ${s.grade.toFixed(2)} on ${kind}`); return null; }
+    return { id, kind, samples, length: (n - 1) * SAMPLE_SPACING, joinA: -1, joinB: -1 };
+  }
+
+  private checkSelfIntersection(r: Road): boolean {
+    const s = r.samples;
+    for (let i = 0; i < s.length; i += 2) {
+      for (let k = i + 30; k < s.length; k += 2) {
+        const d = Math.hypot(s[i].x - s[k].x, s[i].z - s[k].z);
+        if (d < s[i].w + s[k].w + 18) return false;
+      }
+    }
+    return true;
+  }
+
+  private makeShortcuts(rng: RNG) {
+    const main = this.roads[0];
+    const s = main.samples;
+    const cands: { a: number; b: number; gain: number }[] = [];
+    for (let a = 30; a < s.length - 60; a += 3) {
+      for (let bb = a + 40; bb < Math.min(s.length - 20, a + 180); bb += 3) {
+        const d = Math.hypot(s[a].x - s[bb].x, s[a].z - s[bb].z);
+        const arc = (bb - a) * SAMPLE_SPACING;
+        if (d < 70 || d > 260) continue;
+        if (d > arc * 0.45) continue;
+        cands.push({ a, b: bb, gain: arc - d });
+      }
+    }
+    cands.sort((p, q) => q.gain - p.gain);
+    let made = 0;
+    for (const c of cands) {
+      if (made >= 2) break;
+      if (this.roads.some(r => r.kind === 'shortcut' && !(c.b < r.joinA - 25 || c.a > r.joinB + 25))) continue;
+      if (rng.chance(0.25)) continue;
+      const A = s[c.a], B = s[c.b];
+      // gently curved trail
+      const mx = (A.x + B.x) / 2, mz = (A.z + B.z) / 2;
+      const dx = B.x - A.x, dz = B.z - A.z, L = Math.hypot(dx, dz);
+      const off = rng.range(-0.15, 0.15) * L;
+      const ctrl = [
+        { x: A.x - A.tx * 8, z: A.z - A.tz * 8 }, { x: A.x, z: A.z },
+        { x: A.x + A.tx * 18, z: A.z + A.tz * 18 },
+        { x: mx - dz / L * off, z: mz + dx / L * off },
+        { x: B.x - B.tx * 18, z: B.z - B.tz * 18 },
+        { x: B.x, z: B.z }, { x: B.x + B.tx * 8, z: B.z + B.tz * 8 },
+      ];
+      const full = catmull(ctrl, SAMPLE_SPACING);
+      if (!full) continue;
+      // trim to between A and B
+      let ia = 0, ib = full.length - 1, da = 1e9, db = 1e9;
+      full.forEach((p, i) => {
+        const d1 = Math.hypot(p.x - A.x, p.z - A.z), d2 = Math.hypot(p.x - B.x, p.z - B.z);
+        if (d1 < da) { da = d1; ia = i; } if (d2 < db) { db = d2; ib = i; }
+      });
+      const path = full.slice(ia, ib + 1);
+      if (path.length < 12) continue;
+      // must stay clear of the rest of the main road
+      let clear = true;
+      for (let i = 10; i < path.length - 10 && clear; i++) {
+        for (let k = 0; k < s.length; k += 2) {
+          if (k > c.a - 16 && k < c.a + 16) continue;
+          if (k > c.b - 16 && k < c.b + 16) continue;
+          if (Math.hypot(path[i].x - s[k].x, path[i].z - s[k].z) < 17) { clear = false; break; }
+        }
+      }
+      if (!clear) { this.validation.push('sc: clear'); continue; }
+      const road = this.buildRoad(this.roads.length, 'shortcut', path, 3.6, 'dirt', 0.3, 6, [A.y, B.y]);
+      if (!road) { this.validation.push('sc: build'); continue; }
+      if (road.samples.some(q => q.bridge > 0.5)) { this.validation.push('sc: bridge'); continue; } // shortcuts are dirt trails, no bridges
+      road.joinA = c.a; road.joinB = c.b;
+      this.roads.push(road);
+      made++;
+      // a jump on the shortcut if there's room
+      const rs = road.samples;
+      if (rs.length > 40) {
+        const mid = Math.floor(rs.length * 0.4);
+        const q = rs[mid];
+        this.ramps.push({ x: q.x, y: q.y, z: q.z, dx: q.tx, dz: q.tz, len: 7, width: 6.5, height: 1.9 });
+      }
+    }
+  }
+
+  private placeFeatures(rng: RNG) {
+    const s = this.roads[0].samples;
+    const curv = (i: number) => {
+      const a = s[Math.max(0, i - 6)], c = s[Math.min(s.length - 1, i + 6)];
+      return 1 - (a.tx * c.tx + a.tz * c.tz);
+    };
+    const straightAhead = (i: number, n: number) => {
+      for (let k = i; k < Math.min(s.length - 1, i + n); k++) {
+        if (curv(k) > 0.02) return false;
+        if (s[k].bridge > 0.05 || s[k].tunnel) return false;
+      }
+      return true;
+    };
+    const used: number[] = [];
+    const nearUsed = (i: number, gap: number) => used.some(u => Math.abs(u - i) < gap) || this.checkpoints.some(c => Math.abs(c.sampleIndex - i) < 6);
+    // ramps: need straight landing zone of ~70m, not uphill steeply
+    let ramps = 0;
+    const target = rng.int(2, 4);
+    for (let tries = 0; tries < 300 && ramps < target; tries++) {
+      const i = rng.int(25, s.length - 40);
+      if (nearUsed(i, 30)) continue;
+      if (!straightAhead(i - 4, 22)) continue;
+      if (s[i + 12].y - s[i].y > 2.5) continue; // landing shouldn't be much higher
+      if (this.roads.some(r => r.kind === 'shortcut' && i >= r.joinA - 6 && i <= r.joinA + 6)) continue;
+      const q = s[i];
+      const big = rng.chance(0.35);
+      this.ramps.push({ x: q.x, y: q.y, z: q.z, dx: q.tx, dz: q.tz, len: big ? 9 : 6.5, width: big ? 7 : 6, height: big ? 2.6 : 1.5 });
+      used.push(i); ramps++;
+    }
+    // boost pads: before climbs or on straights
+    let pads = 0;
+    const padTarget = rng.int(3, 5);
+    for (let tries = 0; tries < 300 && pads < padTarget; tries++) {
+      const i = rng.int(20, s.length - 30);
+      if (nearUsed(i, 20)) continue;
+      if (!straightAhead(i - 2, 8)) continue;
+      const q = s[i];
+      this.pads.push({ x: q.x, y: q.y, z: q.z, dx: q.tx, dz: q.tz });
+      used.push(i); pads++;
+    }
+  }
+
+  private validate(): boolean {
+    const main = this.roads[0];
+    // connectivity: consecutive samples close together
+    for (const r of this.roads) {
+      for (let i = 1; i < r.samples.length; i++) {
+        const a = r.samples[i - 1], b = r.samples[i];
+        if (Math.hypot(a.x - b.x, a.z - b.z) > SAMPLE_SPACING * 2.5) { this.validation.push('road gap'); return false; }
+        if (Math.abs(a.y - b.y) > SAMPLE_SPACING * 0.4) { this.validation.push('road step'); return false; }
+      }
+    }
+    // shortcuts must connect to main road at both ends
+    for (const r of this.roads) {
+      if (r.kind !== 'shortcut') continue;
+      const a = r.samples[0], b = r.samples[r.samples.length - 1];
+      const A = main.samples[r.joinA], B = main.samples[r.joinB];
+      if (Math.hypot(a.x - A.x, a.z - A.z) > 6 || Math.hypot(b.x - B.x, b.z - B.z) > 6) { this.validation.push('shortcut disconnected'); return false; }
+    }
+    // checkpoints reachable: each lies on the main road, in order
+    if (this.checkpoints.length < 4) { this.validation.push('too few checkpoints'); return false; }
+    for (let i = 1; i < this.checkpoints.length; i++) if (this.checkpoints[i].s <= this.checkpoints[i - 1].s) { this.validation.push('checkpoint order'); return false; }
+    for (const c of this.checkpoints) {
+      const nr = this.nearestRoad(c.x, c.z, 10);
+      if (!nr.found || nr.dist > 1) { this.validation.push('checkpoint off road'); return false; }
+    }
+    // jumps achievable: ramp landing zone exists and is not walled
+    for (const r of this.ramps) {
+      const lx = r.x + r.dx * (r.len + 25), lz = r.z + r.dz * (r.len + 25);
+      const nr = this.nearestRoad(lx, lz, 20);
+      if (!nr.found) { this.validation.push('ramp landing missing'); return false; }
+      if (nr.y - (r.y + r.height) > 3) { this.validation.push('ramp landing too high'); return false; }
+    }
+    // the start must not be submerged
+    if (main.samples[0].y < this.biome.waterLevel + 1) { this.validation.push('start under water'); return false; }
+    return true;
+  }
+
+  private buildGrid() {
+    const cell = this.gridCell;
+    this.gridOrigin = -PLAY_HALF * 1.2;
+    this.gridN = Math.ceil((PLAY_HALF * 2.4) / cell);
+    const tmp: number[][] = new Array(this.gridN * this.gridN);
+    this.segRoad = []; this.segIdx = [];
+    const R = this.maxInfluence + 6;
+    for (let r = 0; r < this.roads.length; r++) {
+      const s = this.roads[r].samples;
+      for (let i = 0; i < s.length - 1; i++) {
+        const seg = this.segRoad.length;
+        this.segRoad.push(r); this.segIdx.push(i);
+        const minx = Math.min(s[i].x, s[i + 1].x) - R, maxx = Math.max(s[i].x, s[i + 1].x) + R;
+        const minz = Math.min(s[i].z, s[i + 1].z) - R, maxz = Math.max(s[i].z, s[i + 1].z) + R;
+        const i0 = Math.max(0, Math.floor((minx - this.gridOrigin) / cell)), i1 = Math.min(this.gridN - 1, Math.floor((maxx - this.gridOrigin) / cell));
+        const j0 = Math.max(0, Math.floor((minz - this.gridOrigin) / cell)), j1 = Math.min(this.gridN - 1, Math.floor((maxz - this.gridOrigin) / cell));
+        for (let j = j0; j <= j1; j++) for (let ii = i0; ii <= i1; ii++) {
+          const k = j * this.gridN + ii;
+          (tmp[k] ??= []).push(seg);
+        }
+      }
+    }
+    this.grid = new Array(this.gridN * this.gridN);
+    for (let k = 0; k < tmp.length; k++) if (tmp[k]) this.grid[k] = Int32Array.from(tmp[k]);
+  }
+
+  /** progress along main road for HUD / multiplayer ordering (0..1) */
+  progress(x: number, z: number): number {
+    const nr = this.nearestRoad(x, z, 60, { ...this._nr });
+    if (!nr.found) return -1;
+    const r = this.roads[nr.road];
+    if (r.kind === 'main') return nr.s / r.length;
+    const m = this.roads[0];
+    const sa = m.samples[r.joinA].s, sb = m.samples[r.joinB].s;
+    return lerp(sa, sb, nr.s / r.length) / m.length;
+  }
+}
+
+function boxSmooth(a: Float32Array, win: number): Float32Array {
+  const n = a.length, out = new Float32Array(n);
+  if (win <= 0) { out.set(a); return out; }
+  for (let i = 0; i < n; i++) {
+    let s = 0, c = 0;
+    for (let k = -win; k <= win; k++) {
+      const j = i + k;
+      if (j < 0 || j >= n) continue;
+      s += a[j]; c++;
+    }
+    out[i] = s / c;
+  }
+  return out;
+}
+
+/** Uniform Catmull-Rom through points, resampled at fixed arc-length spacing. */
+function catmull(pts: { x: number; z: number }[], spacing: number): { x: number; z: number }[] | null {
+  if (pts.length < 2) return null;
+  const dense: { x: number; z: number }[] = [];
+  const P = (i: number) => pts[clamp(i, 0, pts.length - 1)];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = P(i - 1), p1 = P(i), p2 = P(i + 1), p3 = P(i + 2);
+    const steps = 40;
+    for (let k = 0; k < steps; k++) {
+      const t = k / steps, t2 = t * t, t3 = t2 * t;
+      const f = (a: number, b: number, c: number, d: number) => 0.5 * (2 * b + (-a + c) * t + (2 * a - 5 * b + 4 * c - d) * t2 + (-a + 3 * b - 3 * c + d) * t3);
+      dense.push({ x: f(p0.x, p1.x, p2.x, p3.x), z: f(p0.z, p1.z, p2.z, p3.z) });
+    }
+  }
+  dense.push(pts[pts.length - 1]);
+  const out = [dense[0]];
+  let acc = 0;
+  for (let i = 1; i < dense.length; i++) {
+    let a = dense[i - 1];
+    const b = dense[i];
+    let d = Math.hypot(b.x - a.x, b.z - a.z);
+    while (acc + d >= spacing) {
+      const t = (spacing - acc) / d;
+      const p = { x: a.x + (b.x - a.x) * t, z: a.z + (b.z - a.z) * t };
+      out.push(p);
+      a = p;
+      d = Math.hypot(b.x - a.x, b.z - a.z);
+      acc = 0;
+    }
+    acc += d;
+  }
+  return out.length > 3 ? out : null;
+}
