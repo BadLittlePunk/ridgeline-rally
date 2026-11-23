@@ -1,7 +1,7 @@
 // Game controller: owns the renderer, the current world, the player car, race flow,
 // ghosts, replays and multiplayer presence.
 import * as THREE from 'three';
-import { World } from '../world/gen';
+import { World, TrackDef } from '../world/gen';
 import { WorldView } from '../world/view';
 import { BIOMES, BIOME_ORDER, Biome, SURFACES } from '../world/biomes';
 import { RNG, hashString, clamp } from '../world/rng';
@@ -16,8 +16,8 @@ import { store, checkAchievements, Achievement } from './storage';
 import { net, Multiplayer, RoomInfo } from './net';
 import { nameTagTexture } from '../world/textures';
 
-export type Mode = 'daily' | 'past' | 'practice' | 'random' | 'custom' | 'multi';
-export type State = 'loading' | 'menu' | 'garage' | 'ready' | 'countdown' | 'racing' | 'finished' | 'replay' | 'lobby';
+export type Mode = 'daily' | 'past' | 'practice' | 'random' | 'custom' | 'multi' | 'track';
+export type State = 'loading' | 'menu' | 'garage' | 'ready' | 'countdown' | 'racing' | 'finished' | 'replay' | 'lobby' | 'editor';
 
 export const EPOCH = Date.UTC(2026, 10, 1); // daily #1 = 2026-11-01
 export const todayKey = (offsetDays = 0) => new Date(Date.now() - offsetDays * 86400000).toISOString().slice(0, 10);
@@ -100,6 +100,10 @@ export class Game {
   ghostRun: RunData | null = null;
   ghostVisible = store.settings.showGhost;
   customGhost: { seed: string; id: string } | null = null;
+  /** the custom track being driven (mode 'track') */
+  currentTrack: TrackDef | null = null;
+  /** track builder hooks, set by the editor */
+  editorHooks: { update(dt: number): void; focus(): THREE.Vector3 } | null = null;
   lastRun: RunData | null = null;
   remotes = new Map<string, RemoteCar>();
   mp = new Multiplayer();
@@ -117,11 +121,15 @@ export class Game {
   replay: { car: GhostCar; t: number; speed: number; cinematic: boolean; prev: THREE.Vector3; vel: number } | null = null;
   minimapBase: HTMLCanvasElement | null = null;
   private fps = 60;
+  /** dynamic resolution: scales the pixel ratio down when frames get slow */
+  private resScale = 1;
+  private frameMsAvg = 16;
+  private resTimer = 0;
 
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.applyQuality();
     window.addEventListener('resize', () => this.resize());
@@ -140,7 +148,8 @@ export class Game {
 
   applyQuality() {
     const q = store.settings.quality;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, q === 'high' ? 2 : q === 'medium' ? 1.5 : 1));
+    const cap = q === 'high' ? 1.5 : q === 'medium' ? 1.1 : 0.85;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, cap) * this.resScale);
     this.renderer.shadowMap.enabled = q !== 'low';
   }
 
@@ -152,12 +161,12 @@ export class Game {
   }
 
   // ------------------------------------------------------------------ loading
-  async load(seed: string, mode: Mode, label: string, then: State = 'ready') {
+  async load(seed: string, mode: Mode, label: string, then: State = 'ready', track?: TrackDef) {
     this.setState('loading');
     this.ui.loading('Raising mountains…', 10);
     await new Promise(r => setTimeout(r, 30));
     this.disposeWorld();
-    const world = new World({ seed });
+    const world = new World({ seed, track });
     this.ui.loading(`Growing ${world.biome.name.toLowerCase()}…`, 45);
     await new Promise(r => setTimeout(r, 20));
     const view = new WorldView(world, store.settings.quality);
@@ -165,6 +174,8 @@ export class Game {
     await new Promise(r => setTimeout(r, 20));
     this.world = world; this.view = view;
     this.seed = seed; this.mode = mode; this.label = label;
+    this.currentTrack = track ?? null;
+    if (this.car) this.car.root.visible = true;
     this.scene.add(view.group);
     this.scene.fog = new THREE.Fog(world.biome.fog, 260, 3000);
     this.scene.background = new THREE.Color(world.biome.fog);
@@ -178,6 +189,28 @@ export class Game {
     if (!store.profile.stats.biomes.includes(world.biome.id)) { /* recorded on finish */ }
     this.ui.loading('Ready!', 100);
     this.setState(then);
+  }
+
+  /** Terrain (and the road, if the track has points) for the track builder — no car, no race. */
+  async loadEditorWorld(def: TrackDef) {
+    this.setState('loading');
+    this.ui.loading('Shaping terrain…', 30);
+    await new Promise(r => setTimeout(r, 30));
+    this.disposeWorld();
+    const world = new World({ seed: 'editor', track: def });
+    const view = new WorldView(world, store.settings.quality);
+    view.setCloudsVisible(false); // clouds would sit between the overhead camera and the ground
+    this.world = world; this.view = view;
+    this.mode = 'track'; this.label = def.name; this.currentTrack = def;
+    this.scene.add(view.group);
+    this.scene.fog = new THREE.Fog(world.biome.fog, 1800, 7000); // see the whole map from above
+    this.scene.background = new THREE.Color(world.biome.fog);
+    this.phys = new VehiclePhysics(world, view.colliders);
+    this.chase = new ChaseCamera(this.camera, world);
+    if (!this.car) this.rebuildCar();
+    this.car!.root.visible = false;
+    this.clearGhost();
+    this.setState('editor');
   }
 
   private disposeWorld() {
@@ -406,6 +439,18 @@ export class Game {
   clearRemotes() { for (const rc of this.remotes.values()) rc.dispose(this.scene); this.remotes.clear(); }
 
   // ------------------------------------------------------------------ main loop
+  private adaptResolution(dt: number) {
+    if (!store.settings.dynamicRes) { if (this.resScale !== 1) { this.resScale = 1; this.applyQuality(); this.resize(); } return; }
+    this.frameMsAvg += (dt * 1000 - this.frameMsAvg) * 0.05;
+    this.resTimer += dt;
+    if (this.resTimer < 1.5) return;
+    this.resTimer = 0;
+    let next = this.resScale;
+    if (this.frameMsAvg > 21 && next > 0.55) next = Math.max(0.55, next - 0.1);
+    else if (this.frameMsAvg < 14.5 && next < 1) next = Math.min(1, next + 0.05);
+    if (next !== this.resScale) { this.resScale = next; this.applyQuality(); this.resize(); }
+  }
+
   private frame(fallback = false) {
     if (!fallback) requestAnimationFrame(() => this.frame());
     const now = performance.now();
@@ -413,9 +458,17 @@ export class Game {
     this.lastFrame = now;
     if (dt > 0.1) dt = 0.1;
     this.fps = this.fps * 0.95 + (1 / Math.max(dt, 1e-3)) * 0.05;
+    if (!fallback) this.adaptResolution(dt);
     this.time += dt;
     if (!this.world || !this.view || !this.car) { this.renderer.render(this.scene, this.camera); return; }
     if (this.paused) { this.renderer.render(this.scene, this.camera); this.audio.update(0, 0, 0, 0, false, false, false); return; }
+    if (this.state === 'editor' && this.editorHooks) {
+      this.editorHooks.update(dt);
+      this.view.update(dt, this.time, this.editorHooks.focus());
+      this.audio.update(0, 0, 0, 0, false, false, false);
+      this.renderer.render(this.scene, this.camera);
+      return;
+    }
 
     const st = this.state;
     const driving = st === 'ready' || st === 'racing' || st === 'lobby' || st === 'countdown' || st === 'finished';

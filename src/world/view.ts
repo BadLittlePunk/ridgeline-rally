@@ -48,7 +48,11 @@ export class WorldView {
   private waterUniform = { value: 0 };
   private padTex: THREE.Texture | null = null;
   private clouds: THREE.Group = new THREE.Group();
+  setCloudsVisible(v: boolean) { this.clouds.visible = v; }
   sunDir = new THREE.Vector3(0.45, 0.8, 0.35).normalize();
+  /** spatially chunked objects: culled by distance and only cast shadows when near the player */
+  private cullables: { obj: THREE.Object3D; cx: number; cz: number; r: number; maxDist: number; shadowDist: number }[] = [];
+  private cullTick = 0;
   quality: 'low' | 'medium' | 'high';
 
   constructor(public world: World, quality: 'low' | 'medium' | 'high' = 'high') {
@@ -74,6 +78,30 @@ export class WorldView {
     this.buildFeatures();
     this.buildScenery();
     this.buildClouds();
+  }
+
+  /** Split instances into grid cells so frustum + distance culling can skip most of them. */
+  private addChunked<T extends { x: number; z: number }>(geom: THREE.BufferGeometry, mat: THREE.Material, items: T[],
+    write: (m: THREE.InstancedMesh, i: number, t: T) => void,
+    opts: { cell: number; castShadow?: boolean; receiveShadow?: boolean; maxDist: number; shadowDist?: number }) {
+    const cells = new Map<string, T[]>();
+    for (const t of items) {
+      const k = Math.floor(t.x / opts.cell) + ',' + Math.floor(t.z / opts.cell);
+      let a = cells.get(k); if (!a) { a = []; cells.set(k, a); } a.push(t);
+    }
+    for (const list of cells.values()) {
+      const m = new THREE.InstancedMesh(geom, mat, list.length);
+      list.forEach((t, i) => write(m, i, t));
+      m.instanceMatrix.needsUpdate = true;
+      if (m.instanceColor) m.instanceColor.needsUpdate = true;
+      m.computeBoundingSphere();
+      m.receiveShadow = !!opts.receiveShadow;
+      const casts = !!opts.castShadow && this.quality !== 'low';
+      m.castShadow = casts;
+      this.group.add(m);
+      const bs = m.boundingSphere!;
+      this.cullables.push({ obj: m, cx: bs.center.x, cz: bs.center.z, r: bs.radius, maxDist: opts.maxDist, shadowDist: casts ? (opts.shadowDist ?? 0) : -1 });
+    }
   }
 
   // ------------------------------------------------------------------ sky
@@ -136,7 +164,7 @@ export class WorldView {
     }
   }
 
-  private buildTerrainGrid(half: number, step: number, inner: boolean, holeHalf: number): THREE.Mesh {
+  private buildTerrainGrid(half: number, step: number, inner: boolean, holeHalf: number): THREE.Group {
     const w = this.world;
     const n = Math.round((half * 2) / step) + 1;
     const skirt = inner ? 1 : 0;
@@ -183,9 +211,32 @@ export class WorldView {
     }
     g.setAttribute('color', new THREE.BufferAttribute(col, 3));
     const mat = new THREE.MeshLambertMaterial({ vertexColors: true });
-    const m = new THREE.Mesh(g, mat);
-    m.receiveShadow = true;
-    return m;
+    // split into tiles that share vertex buffers so the camera can cull what it can't see
+    const tiles = inner ? 7 : 3;
+    const group = new THREE.Group();
+    const per = Math.ceil((N - 1) / tiles);
+    for (let tj = 0; tj < tiles; tj++) for (let ti = 0; ti < tiles; ti++) {
+      const i0 = ti * per, i1 = Math.min(N - 1, (ti + 1) * per), j0 = tj * per, j1 = Math.min(N - 1, (tj + 1) * per);
+      if (i0 >= i1 || j0 >= j1) continue;
+      const sub: number[] = [];
+      let minY = Infinity, maxY = -Infinity;
+      for (let j = j0; j < j1; j++) for (let i = i0; i < i1; i++) {
+        const q = (j * (N - 1) + i) * 6;
+        for (let k = 0; k < 6; k++) sub.push(idx[q + k]);
+        const h = hs[j * N + i]; if (h < minY) minY = h; if (h > maxY) maxY = h;
+      }
+      const tg = new THREE.BufferGeometry();
+      tg.setAttribute('position', g.getAttribute('position'));
+      tg.setAttribute('normal', g.getAttribute('normal'));
+      tg.setAttribute('color', g.getAttribute('color'));
+      tg.setIndex(sub);
+      const x0 = pos[(j0 * N + i0) * 3], z0 = pos[(j0 * N + i0) * 3 + 2], x1 = pos[(j1 * N + i1) * 3], z1 = pos[(j1 * N + i1) * 3 + 2];
+      tg.boundingSphere = new THREE.Sphere(new THREE.Vector3((x0 + x1) / 2, (minY + maxY) / 2, (z0 + z1) / 2), Math.hypot(x1 - x0, z1 - z0, maxY - minY + 80) / 2);
+      const m = new THREE.Mesh(tg, mat);
+      m.receiveShadow = inner;
+      group.add(m);
+    }
+    return group;
   }
 
   private buildTerrain() {
@@ -193,7 +244,6 @@ export class WorldView {
     const step = this.quality === 'low' ? 7 : 5;
     const inner = this.buildTerrainGrid(innerHalf, step, true, 0);
     const outer = this.buildTerrainGrid(WORLD_HALF, 50, false, innerHalf - 30);
-    outer.receiveShadow = false;
     this.group.add(inner, outer);
   }
 
@@ -210,7 +260,7 @@ export class WorldView {
         vec4 wpw = modelMatrix * vec4(position, 1.0);
         transformed.y += sin(wpw.x*0.09 + uTime*1.3)*0.22 + cos(wpw.z*0.11 + uTime*1.1)*0.22 + sin((wpw.x+wpw.z)*0.21 + uTime*2.0)*0.08;`);
     };
-    const near = new THREE.PlaneGeometry(PLAY_HALF * 2.6, PLAY_HALF * 2.6, 180, 180);
+    const near = new THREE.PlaneGeometry(PLAY_HALF * 2.6, PLAY_HALF * 2.6, 110, 110);
     near.rotateX(-Math.PI / 2);
     const m = new THREE.Mesh(near, mat);
     m.position.y = b.waterLevel;
@@ -474,6 +524,7 @@ export class WorldView {
   // ------------------------------------------------------------------ gates, ramps, pads
   private buildFeatures() {
     const w = this.world;
+    if (!w.hasRoad) return; // bare terrain (track builder)
     const main = w.roads[0].samples;
     const mkGate = (x: number, y: number, z: number, dx: number, dz: number, hw: number, label: string, color: string, index: number) => {
       const g = new THREE.Group();
@@ -628,10 +679,10 @@ export class WorldView {
     const w = this.world, b = w.biome;
     const rng = new RNG(w.seed ^ 0x51ce);
     const q = this.quality;
-    type Inst = { x: number; y: number; z: number; s: number; r: number; c: number };
+    type Inst = { x: number; y: number; z: number; s: number; r: number; c: number; col?: number };
     const byKind = new Map<string, Inst[]>();
     const nr: NearestRoad = { found: false, road: 0, seg: 0, t: 0, dist: 0, side: 0, y: 0, w: 0, bridge: 0, tunnel: false, surface: 'asphalt', s: 0, tx: 1, tz: 0 };
-    const start = w.roads[0].samples[0];
+    const start = w.hasRoad ? w.roads[0].samples[0] : { x: 1e9, z: 1e9 };
     const place = (x: number, z: number, outer: boolean) => {
       const dens = b.treeDensity;
       const cluster = w.noise2.fbm(x / 260 + 40, z / 260 - 40, 3);
@@ -667,19 +718,19 @@ export class WorldView {
       place(x + rng.range(-stepOut, stepOut) * 0.5, z + rng.range(-stepOut, stepOut) * 0.5, true);
     }
     const dummy = new THREE.Object3D();
+    const place3 = (t: Inst) => { dummy.position.set(t.x, t.y, t.z); dummy.rotation.set(0, t.r, 0); dummy.scale.setScalar(t.s); dummy.updateMatrix(); return dummy.matrix; };
+    const inPlay = (t: Inst) => Math.abs(t.x) < PLAY_HALF * 1.15 && Math.abs(t.z) < PLAY_HALF * 1.15;
     for (const [kind, list] of byKind) {
       const g = this.treeGeoms(kind, rng);
-      const trunkM = new THREE.InstancedMesh(g.trunk, new THREE.MeshLambertMaterial({ color: g.trunkColor, flatShading: true }), list.length);
-      const leafM = new THREE.InstancedMesh(g.leaves, new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }), list.length);
-      list.forEach((t, i) => {
-        dummy.position.set(t.x, t.y, t.z); dummy.rotation.set(0, t.r, 0); dummy.scale.setScalar(t.s); dummy.updateMatrix();
-        trunkM.setMatrixAt(i, dummy.matrix); leafM.setMatrixAt(i, dummy.matrix);
-        tmpC.set(kind === 'cactus' ? 0x6f9a3e : b.treeColors[t.c]); tmpC.offsetHSL(0, 0, rng.range(-0.03, 0.03));
-        leafM.setColorAt(i, tmpC);
-      });
-      trunkM.castShadow = leafM.castShadow = q !== 'low';
-      leafM.receiveShadow = true;
-      this.group.add(trunkM, leafM);
+      const trunkMat = new THREE.MeshLambertMaterial({ color: g.trunkColor, flatShading: true });
+      const leafMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
+      for (const t of list) { tmpC.set(kind === 'cactus' ? 0x6f9a3e : b.treeColors[t.c]); tmpC.offsetHSL(0, 0, rng.range(-0.03, 0.03)); t.col = tmpC.getHex(); }
+      const sets: [Inst[], number, number][] = [[list.filter(inPlay), 260, 1500], [list.filter(t => !inPlay(t)), 1100, 6000]];
+      for (const [set, cell, maxDist] of sets) {
+        if (!set.length) continue;
+        this.addChunked(g.trunk, trunkMat, set, (m, i, t) => m.setMatrixAt(i, place3(t)), { cell, castShadow: true, maxDist: Math.min(maxDist, 700), shadowDist: 110 });
+        this.addChunked(g.leaves, leafMat, set, (m, i, t) => { m.setMatrixAt(i, place3(t)); m.setColorAt(i, tmpC.setHex(t.col!)); }, { cell, castShadow: true, receiveShadow: true, maxDist, shadowDist: 110 });
+      }
     }
 
     // rocks and boulders
@@ -697,7 +748,7 @@ export class WorldView {
       this.colliders.add({ x, z, r: s * 0.85, top: h + s * 0.8, bottom: h - 3, kind: 'rock' });
     }
     // rocky outcrops beside the road for drama
-    const ms = w.roads[0].samples;
+    const ms = w.hasRoad ? w.roads[0].samples : [];
     for (let i = 20; i < ms.length - 20; i += rng.int(15, 40)) {
       const p = ms[i]; if (p.bridge > 0.2 || p.tunnel) continue;
       const sd = rng.chance(0.5) ? 1 : -1, off = p.w + rng.range(9, 16);
@@ -710,14 +761,11 @@ export class WorldView {
       rocks.push({ x, y: h - s * 0.3, z, s, r: rng.range(0, 6.28), c: 0 });
       this.colliders.add({ x, z, r: s * 0.85, top: h + s, bottom: h - 3, kind: 'rock' });
     }
-    const rm = new THREE.InstancedMesh(rockG, new THREE.MeshLambertMaterial({ flatShading: true }), rocks.length);
-    rocks.forEach((t, i) => {
+    for (const t of rocks) { tmpC.set(b.rock); tmpC.offsetHSL(0, 0, rng.range(-0.06, 0.06)); t.col = tmpC.getHex(); }
+    this.addChunked(rockG, new THREE.MeshLambertMaterial({ flatShading: true }), rocks, (m, i, t) => {
       dummy.position.set(t.x, t.y, t.z); dummy.rotation.set(t.r * 0.3, t.r, t.r * 0.2); dummy.scale.set(t.s * 1.2, t.s * 0.8, t.s); dummy.updateMatrix();
-      rm.setMatrixAt(i, dummy.matrix);
-      tmpC.set(b.rock); tmpC.offsetHSL(0, 0, rng.range(-0.06, 0.06)); rm.setColorAt(i, tmpC);
-    });
-    rm.castShadow = true; rm.receiveShadow = true;
-    this.group.add(rm);
+      m.setMatrixAt(i, dummy.matrix); m.setColorAt(i, tmpC.setHex(t.col!));
+    }, { cell: 400, castShadow: true, receiveShadow: true, maxDist: 1600, shadowDist: 110 });
 
     // grass tufts & flowers (Hoone's signature detail)
     if (b.id !== 'snow') {
@@ -733,6 +781,7 @@ export class WorldView {
       const count = q === 'low' ? 5000 : q === 'medium' ? 10000 : 18000;
       for (let k = 0; k < count; k++) {
         // concentrate near the main road
+        if (!ms.length) break; // no road yet: no roadside grass
         const i = rng.int(0, ms.length - 1);
         const p = ms[i];
         const sd = rng.chance(0.5) ? 1 : -1;
@@ -745,23 +794,16 @@ export class WorldView {
         if (h < b.waterLevel + 0.6) continue;
         (rng.chance(b.id === 'desert' ? 0.02 : 0.12) ? flowers : tufts).push({ x, y: h - 0.05, z, s: rng.range(0.7, 1.5), r: rng.range(0, 6.28), c: rng.int(0, 3) });
       }
-      const tm = new THREE.InstancedMesh(tuftG, new THREE.MeshLambertMaterial({ flatShading: true }), tufts.length);
       const gcol = new THREE.Color(b.id === 'desert' ? 0xb7a050 : b.grassHigh);
-      tufts.forEach((t, i) => {
-        dummy.position.set(t.x, t.y, t.z); dummy.rotation.set(0, t.r, 0); dummy.scale.setScalar(t.s); dummy.updateMatrix();
-        tm.setMatrixAt(i, dummy.matrix);
-        tmpC.copy(gcol); tmpC.offsetHSL(rng.range(-0.02, 0.02), 0, rng.range(-0.08, 0.05)); tm.setColorAt(i, tmpC);
-      });
-      tm.receiveShadow = true;
-      this.group.add(tm);
+      for (const t of tufts) { tmpC.copy(gcol); tmpC.offsetHSL(rng.range(-0.02, 0.02), 0, rng.range(-0.08, 0.05)); t.col = tmpC.getHex(); }
+      this.addChunked(tuftG, new THREE.MeshLambertMaterial({ flatShading: true }), tufts, (m, i, t) => {
+        m.setMatrixAt(i, place3(t)); m.setColorAt(i, tmpC.setHex(t.col!));
+      }, { cell: 140, receiveShadow: true, maxDist: 240 });
       const fg = prep(new THREE.IcosahedronGeometry(0.22, 0).translate(0, 0.55, 0));
-      const fm = new THREE.InstancedMesh(fg, new THREE.MeshLambertMaterial({ flatShading: true }), flowers.length);
       const fc = [0xffffff, 0xffd84a, 0xff7aa8, 0xb48cff];
-      flowers.forEach((t, i) => {
-        dummy.position.set(t.x, t.y, t.z); dummy.rotation.set(0, t.r, 0); dummy.scale.setScalar(t.s); dummy.updateMatrix();
-        fm.setMatrixAt(i, dummy.matrix); tmpC.set(fc[t.c]); fm.setColorAt(i, tmpC);
-      });
-      this.group.add(fm);
+      this.addChunked(fg, new THREE.MeshLambertMaterial({ flatShading: true }), flowers, (m, i, t) => {
+        m.setMatrixAt(i, place3(t)); m.setColorAt(i, tmpC.set(fc[t.c]));
+      }, { cell: 140, maxDist: 200 });
     }
   }
 
@@ -795,6 +837,13 @@ export class WorldView {
     this.sun.position.copy(focus).addScaledVector(this.sunDir, 220);
     this.sun.target.position.copy(focus);
     this.skyMesh.position.copy(focus);
+    if (this.cullTick++ % 8 === 0) {
+      for (const c of this.cullables) {
+        const d = Math.hypot(c.cx - focus.x, c.cz - focus.z) - c.r;
+        c.obj.visible = d < c.maxDist;
+        if (c.shadowDist >= 0) c.obj.castShadow = d < c.shadowDist;
+      }
+    }
   }
 
   setGateState(passed: number) {

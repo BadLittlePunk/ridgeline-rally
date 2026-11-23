@@ -168,3 +168,15 @@ kbd { background: var(--cream); color: var(--ink); border: 1px solid var(--edge)
 .toast { background: var(--cream); border: 2px solid var(--edge); border-radius: 12px; padding: 10px 14px; box-shadow: var(--shadow); font-weight: 800; animation: slide 0.35s; max-width: 280px; }
 .toast small { display: block; color: var(--muted); font-weight: 700; }
 @keyframes slide { from { transform: translateX(120%); } to { transform: none; } }
+
+/* track builder */
+#editor { position: fixed; left: 16px; top: 16px; bottom: 16px; z-index: 15; display: flex; align-items: flex-start; pointer-events: none; }
+.editor-panel { width: 320px; max-height: 100%; overflow-y: auto; display: flex; flex-direction: column; gap: 9px; pointer-events: auto; }
+.ed-row { display: flex; gap: 8px; align-items: flex-end; }
+.ed-row > * { flex: 1; min-width: 0; }
+.ed-row .btn.small { flex: none; }
+.ed-tools { margin-bottom: 0; }
+.ed-stats { font-size: 13px; background: var(--cream2); border-radius: 10px; padding: 6px 10px; }
+.note.left { text-align: left; margin-top: 0; }
+.muted { color: var(--muted); font-weight: 700; text-transform: none; letter-spacing: 0; }
+@media (pointer: coarse) { #editor { left: 8px; right: 8px; top: auto; } .editor-panel { width: 100%; max-height: 45vh; } }

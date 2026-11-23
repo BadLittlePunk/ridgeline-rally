@@ -10,6 +10,7 @@ export interface Settings {
   ghostTarget: 'pb' | 'wr' | 'custom' | 'none';
   units: 'kmh' | 'mph';
   showMinimap: boolean;
+  dynamicRes: boolean;
 }
 
 export interface Profile {
@@ -34,7 +35,7 @@ function randomName() {
 }
 
 export const store = {
-  settings: load<Settings>('settings', { quality: 'high', volume: 0.6, fov: 70, showGhost: true, ghostTarget: 'pb', units: 'kmh', showMinimap: true }),
+  settings: load<Settings>('settings', { quality: 'high', volume: 0.6, fov: 70, showGhost: true, ghostTarget: 'pb', units: 'kmh', showMinimap: true, dynamicRes: true }),
   profile: load<Profile>('profile', {
     id: crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2),
     name: randomName(), look: { ...DEFAULT_LOOK }, achievements: {},

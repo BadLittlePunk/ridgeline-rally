@@ -50,6 +50,10 @@
         <button class="btn" data-act="open-garage">Garage</button>
       </div>
       <div class="btn-row">
+        <button class="btn" data-act="open-builder">🛠 Track Builder</button>
+        <button class="btn" data-act="open-tracks">My Tracks</button>
+      </div>
+      <div class="btn-row">
         <button class="btn" data-act="open-seed">Custom Seed</button>
         <button class="btn" data-act="open-settings">Settings</button>
       </div>
@@ -142,6 +146,7 @@
       <button class="btn" data-act="restart">Restart run</button>
       <button class="btn" data-act="recover">Recover car</button>
       <button class="btn" data-act="toggle-ghost">Toggle ghost</button>
+      <button class="btn hidden" data-act="edit-track" data-trackonly>Edit this track</button>
       <button class="btn" data-act="open-settings">Settings</button>
       <button class="btn ghost-btn" data-act="quit">Quit to menu</button>
     </div>
@@ -165,6 +170,7 @@
         <button class="btn" data-act="replay">Watch replay</button>
         <button class="btn" data-act="open-board">Leaderboard</button>
       </div>
+      <button class="btn hidden" data-act="edit-track" data-trackonly>Edit this track</button>
       <button class="btn ghost-btn" data-act="quit">Return to menu</button>
     </div>
   </div>
@@ -177,6 +183,36 @@
       <button class="btn small" data-act="replay-speed" id="replaySpeedBtn">1×</button>
       <button class="btn small" data-act="replay-cam">Camera</button>
       <button class="btn small primary" data-act="replay-exit">Exit</button>
+    </div>
+  </div>
+
+  <!-- track builder -->
+  <div id="editor" class="hidden">
+    <div class="panel editor-panel">
+      <div class="modal-head"><h2>Track Builder</h2><button class="icon-btn" data-act="editor-exit" title="Back to menu">✕</button></div>
+      <div class="field">Track name<input type="text" id="edName" maxlength="40" /></div>
+      <div class="ed-row">
+        <div class="field">Biome<select id="edBiome"></select></div>
+        <div class="field">Road surface<select id="edSurface">
+          <option value="">Biome default</option><option value="asphalt">Asphalt</option><option value="dirt">Dirt</option>
+          <option value="sand">Sand</option><option value="mud">Mud</option><option value="ice">Ice</option>
+        </select></div>
+      </div>
+      <div class="field">Terrain seed<div class="ed-row"><input type="text" id="edTerrain" maxlength="24" /><button class="btn small" id="edDice" title="Random terrain">🎲</button></div></div>
+      <div class="label">Tools <span class="muted">(keys 1–4)</span></div>
+      <div class="tabs ed-tools">
+        <button data-etool="add" class="on">Road</button><button data-etool="delete">Erase</button>
+        <button data-etool="ramp">Ramp</button><button data-etool="pad">Boost</button>
+      </div>
+      <div class="note left" id="edHint"></div>
+      <div id="edStats" class="ed-stats"></div>
+      <div id="edProblems"></div>
+      <div class="btn-row">
+        <button class="btn small" id="edUndo">↶ Undo</button><button class="btn small" id="edClear">Clear</button><button class="btn small" id="edPreview">Preview road</button>
+      </div>
+      <button class="btn primary big" id="edDrive">▶ Test drive</button>
+      <div class="btn-row"><button class="btn" id="edSave">💾 Save</button><button class="btn" id="edShare">🔗 Share link</button></div>
+      <div class="note left">Drag empty ground or WASD to pan · wheel to zoom · Q/E rotate · Ctrl+Z undo</div>
     </div>
   </div>
 

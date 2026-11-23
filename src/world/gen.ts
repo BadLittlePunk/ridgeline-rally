@@ -44,7 +44,23 @@ const SAMPLE_SPACING = 4;
 export const PLAY_HALF = 900;         // play area half-size (m)
 export const WORLD_HALF = 3200;       // visual terrain extent
 
-export interface WorldOptions { seed: string; biome?: BiomeId; }
+/** A player-made track from the Track Builder. Coordinates are world metres (x, z). */
+export interface TrackDef {
+  v: 1;
+  name: string;
+  biome: BiomeId;
+  terrain: string;                       // terrain seed (shape of hills, rivers, forests)
+  points: [number, number][];            // road control points, start -> finish
+  ramps: [number, number, number][];     // x, z, big (0/1)
+  pads: [number, number][];              // boost pads
+  surface?: Surface;                     // road surface override
+  width?: number;                        // road half-width override
+}
+
+export const TRACK_MIN_LENGTH = 300;
+export const TRACK_BOUNDS = PLAY_HALF * 0.9;
+
+export interface WorldOptions { seed: string; biome?: BiomeId; track?: TrackDef; }
 
 export class World {
   readonly seedStr: string;
@@ -76,16 +92,25 @@ export class World {
   private segIdx: number[] = [];
   private maxInfluence = 34;
 
+  /** set when built from a TrackDef */
+  readonly track: TrackDef | null;
+  /** problems that make a custom track undrivable (empty when fine) */
+  trackErrors: string[] = [];
+
   constructor(opts: WorldOptions) {
     this.seedStr = opts.seed;
-    this.seed = hashString(opts.seed);
+    this.track = opts.track ?? null;
+    // custom tracks take their landscape from the terrain seed so editing points never reshapes the land
+    this.seed = hashString(this.track ? 'terrain:' + this.track.terrain : opts.seed);
     const r0 = new RNG(this.seed);
-    const biomeId = opts.biome ?? BIOME_ORDER[Math.floor(r0.next() * BIOME_ORDER.length)];
+    const biomeId = this.track?.biome ?? opts.biome ?? BIOME_ORDER[Math.floor(r0.next() * BIOME_ORDER.length)];
     this.biome = BIOMES[biomeId];
     this.noise = new Noise2D(this.seed ^ 0x1234);
     this.noise2 = new Noise2D(this.seed ^ 0xabcdef);
-    this.generate();
+    if (this.track) this.generateTrack(this.track); else this.generate();
   }
+
+  get hasRoad() { return this.roads.length > 0; }
 
   // ---------------------------------------------------------------- terrain
   baseHeight(x: number, z: number): number {
@@ -307,7 +332,8 @@ export class World {
     console.warn('World generation fell back after attempts', this.validation);
   }
 
-  private tryGenerate(rng: RNG): boolean {
+  /** river, coast direction and lake count — the landscape around the route */
+  private setupLandscape(rng: RNG) {
     const b = this.biome;
     this.roads = []; this.ramps = []; this.pads = []; this.checkpoints = []; this.patches = []; this.lakes = [];
     this.riverAngle = rng.range(0, Math.PI);
@@ -317,6 +343,83 @@ export class World {
     const ca = rng.range(0, Math.PI * 2);
     this.coastDir = { x: Math.cos(ca), z: Math.sin(ca) };
     const nLakes = b.id === 'desert' ? rng.int(0, 1) : rng.int(2, 4);
+    return { ca, nLakes };
+  }
+
+  private placeLakes(rng: RNG, n: number, path: { x: number; z: number }[]) {
+    for (let i = 0, tries = 0; i < n && tries < 60; tries++) {
+      const L = { x: rng.range(-PLAY_HALF * 0.85, PLAY_HALF * 0.85), z: rng.range(-PLAY_HALF * 0.85, PLAY_HALF * 0.85), r: rng.range(80, 170), d: rng.range(4, 9) };
+      let ok = true;
+      for (let k = 0; k < path.length; k += 3) if (Math.hypot(path[k].x - L.x, path[k].z - L.z) < L.r + 25) { ok = false; break; }
+      if (ok) { this.lakes.push(L); i++; }
+    }
+  }
+
+  /** Smooth road path through a track's control points (also used by the editor preview). */
+  static trackPath(points: [number, number][]): { x: number; z: number }[] | null {
+    if (points.length < 2) return null;
+    const pts = points.map(([x, z]) => ({ x: clamp(x, -TRACK_BOUNDS, TRACK_BOUNDS), z: clamp(z, -TRACK_BOUNDS, TRACK_BOUNDS) }));
+    return catmull(pts, SAMPLE_SPACING);
+  }
+
+  /** Build the world for a player-made track: one attempt, problems reported in trackErrors. */
+  private generateTrack(t: TrackDef) {
+    const rng = new RNG(this.seed);
+    const { nLakes } = this.setupLandscape(rng);
+    this.attempts = 1;
+    const path = World.trackPath(t.points);
+    if (!path || path.length < 4) {
+      this.placeLakes(rng, nLakes, []);
+      this.buildGrid();
+      this.trackErrors = ['Place at least 2 points to make a road'];
+      return;
+    }
+    this.placeLakes(rng, nLakes, path);
+    const b = this.biome;
+    const main = this.buildRoad(0, 'main', path, t.width ?? 5.6, t.surface ?? b.roadSurface, 0.16, 10, undefined, false)!;
+    this.roads.push(main);
+    this.buildGrid();
+    const errs: string[] = [];
+    if (main.length < TRACK_MIN_LENGTH) errs.push(`Track is ${Math.round(main.length)} m — make it at least ${TRACK_MIN_LENGTH} m long`);
+    const ms = main.samples;
+    // the road may not cross itself (no overpasses)
+    outer: for (let i = 0; i < ms.length; i += 2) {
+      for (let k = i + 30; k < ms.length; k += 2) {
+        if (Math.hypot(ms[i].x - ms[k].x, ms[i].z - ms[k].z) < ms[i].w + ms[k].w + 4) { errs.push('The road crosses or touches itself — move points apart'); break outer; }
+      }
+    }
+    if (ms[0].y < b.waterLevel + 1) errs.push('The start is under water — move the first point onto land');
+    this.trackErrors = errs;
+
+    // checkpoints spread evenly
+    const nCP = clamp(Math.round(main.length / 260), 2, 9);
+    for (let k = 1; k <= nCP; k++) {
+      const i = Math.round((k / (nCP + 1)) * (ms.length - 1));
+      if (i < 12 || i > ms.length - 10) continue;
+      const q = ms[i];
+      this.checkpoints.push({ x: q.x, y: q.y, z: q.z, dx: q.tx, dz: q.tz, halfWidth: q.w + 1, s: q.s, sampleIndex: i });
+    }
+    const fi = Math.max(8, ms.length - 4), fin = ms[fi];
+    this.checkpoints.push({ x: fin.x, y: fin.y, z: fin.z, dx: fin.tx, dz: fin.tz, halfWidth: fin.w + 1, s: fin.s, sampleIndex: fi });
+
+    // player-placed ramps and pads snap onto the road
+    const snap = (x: number, z: number) => {
+      const nr = this.nearestRoad(x, z, 30, { ...this._nr });
+      return nr.found ? ms[clamp(Math.round(nr.seg + nr.t), 0, ms.length - 1)] : null;
+    };
+    for (const [x, z, big] of t.ramps) {
+      const q = snap(x, z); if (!q) continue;
+      this.ramps.push({ x: q.x, y: q.y, z: q.z, dx: q.tx, dz: q.tz, len: big ? 9 : 6.5, width: big ? 7 : 6, height: big ? 2.6 : 1.5 });
+    }
+    for (const [x, z] of t.pads) {
+      const q = snap(x, z); if (!q) continue;
+      this.pads.push({ x: q.x, y: q.y, z: q.z, dx: q.tx, dz: q.tz });
+    }
+  }
+
+  private tryGenerate(rng: RNG): boolean {
+    const b = this.biome;
+    const { ca, nLakes } = this.setupLandscape(rng);
 
     // ---- main route through serpentine waypoints
     const rot = b.coast ? ca + Math.PI / 2 + rng.range(-0.25, 0.25) : rng.range(0, Math.PI * 2);
@@ -351,12 +454,7 @@ export class World {
     const path = catmull(ctrl, SAMPLE_SPACING);
     if (!path) { this.validation.push('degenerate path'); return false; }
     // lakes are placed beside the route, never on it (the river may cross it: that's a bridge)
-    for (let i = 0, tries = 0; i < nLakes && tries < 60; tries++) {
-      const L = { x: rng.range(-PLAY_HALF * 0.85, PLAY_HALF * 0.85), z: rng.range(-PLAY_HALF * 0.85, PLAY_HALF * 0.85), r: rng.range(80, 170), d: rng.range(4, 9) };
-      let ok = true;
-      for (let k = 0; k < path.length; k += 3) if (Math.hypot(path[k].x - L.x, path[k].z - L.z) < L.r + 25) { ok = false; break; }
-      if (ok) { this.lakes.push(L); i++; }
-    }
+    this.placeLakes(rng, nLakes, path);
     const length = (path.length - 1) * SAMPLE_SPACING;
     if (length < 1500 || length > 3400) { this.validation.push(`length ${length.toFixed(0)}`); return false; }
     // bounds
@@ -415,7 +513,7 @@ export class World {
     return nr.found && nr.road === 0 ? nr.seg : -999;
   }
 
-  private buildRoad(id: number, kind: 'main' | 'shortcut', path: { x: number; z: number }[], w: number, surface: Surface, maxGrade: number, smoothWin: number, endY?: [number, number]): Road | null {
+  private buildRoad(id: number, kind: 'main' | 'shortcut', path: { x: number; z: number }[], w: number, surface: Surface, maxGrade: number, smoothWin: number, endY?: [number, number], strict = true): Road | null {
     const n = path.length;
     const samples: RoadSample[] = [];
     const raw = new Float32Array(n);
@@ -473,7 +571,7 @@ export class World {
     }
     for (let i = 0; i < n; i++) { samples[i].bridge = brs[i]; samples[i].tunnel = !!tu[i] && brs[i] < 0.01; }
     // grade validation
-    for (const s of samples) if (Math.abs(s.grade) > maxGrade * 1.25 + 0.01) { this.validation.push(`grade ${s.grade.toFixed(2)} on ${kind}`); return null; }
+    if (strict) for (const s of samples) if (Math.abs(s.grade) > maxGrade * 1.25 + 0.01) { this.validation.push(`grade ${s.grade.toFixed(2)} on ${kind}`); return null; }
     return { id, kind, samples, length: (n - 1) * SAMPLE_SPACING, joinA: -1, joinB: -1 };
   }
 
@@ -661,6 +759,7 @@ export class World {
 
   /** progress along main road for HUD / multiplayer ordering (0..1) */
   progress(x: number, z: number): number {
+    if (!this.roads.length) return -1;
     const nr = this.nearestRoad(x, z, 60, { ...this._nr });
     if (!nr.found) return -1;
     const r = this.roads[nr.road];

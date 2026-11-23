@@ -2,12 +2,15 @@
 import { Game, State, fmtTime, todayKey, dailySeed, dailyNumber, biomeForSeed, Mode } from '../game/game';
 import { store, ACHIEVEMENTS, BODIES, WHEELS, TRAILS, ACCESSORIES, PAINTS, isUnlocked, Item } from '../game/storage';
 import { net, RoomInfo, BoardEntry } from '../game/net';
+import type { TrackEditor } from '../editor/editor';
+import { savedTracks, decodeTrack, trackSeed } from '../editor/tracks';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const esc = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 
 export class UI {
-  private screens = ['menu', 'modal', 'garage', 'hud', 'pause', 'results', 'replayBar', 'lobby', 'loading'];
+  private screens = ['menu', 'modal', 'garage', 'hud', 'pause', 'results', 'replayBar', 'lobby', 'loading', 'editor'];
+  editor!: TrackEditor;
   private deltaTimer = 0;
   private gtab = 'body';
   private mpResults: { name: string; time: number }[] = [];
@@ -59,8 +62,10 @@ export class UI {
       case 'lobby': this.show('hud', 'lobby'); break;
       case 'finished': if (g.mode === 'multi') this.show('hud', 'results'); break;
       case 'replay': this.show('hud', 'replayBar'); break;
+      case 'editor': this.show('editor'); break;
     }
     $('hudTrack').textContent = g.label;
+    document.querySelectorAll<HTMLElement>('[data-trackonly]').forEach(el => el.classList.toggle('hidden', g.mode !== 'track' || !g.currentTrack));
     $('mpList').classList.toggle('hidden', g.mode !== 'multi' || !['racing', 'finished'].includes(s));
     $('minimap').classList.toggle('hidden', !store.settings.showMinimap);
   }
@@ -97,6 +102,17 @@ export class UI {
       case 'open-multi': this.openMulti(); break;
       case 'open-settings': this.openSettings(); break;
       case 'open-garage': g.setState('garage'); break;
+      case 'open-builder': if (g.mode === 'multi') { g.mp.leave(); g.clearRemotes(); } await this.editor.open(); break;
+      case 'open-tracks': this.openTracks(); break;
+      case 'editor-exit': this.editor.close(); await this.quitToMenu(); break;
+      case 'edit-track': {
+        const t = g.currentTrack; if (!t) break;
+        g.setPaused(false); $('pause').classList.add('hidden'); $('results').classList.add('hidden');
+        if (g.state === 'replay') g.exitReplay();
+        const saved = savedTracks.list().find(x => trackSeed(x.def) === trackSeed(t));
+        await this.editor.open(t, saved?.id ?? null);
+        break;
+      }
       case 'close-garage': store.saveProfile(); g.rebuildCar(); g.setState('menu'); break;
       case 'close-modal': this.closeModal(); break;
       case 'pause': this.togglePause(); break;
@@ -135,6 +151,7 @@ export class UI {
 
   async quitToMenu() {
     const g = this.game;
+    if (this.editor?.active) this.editor.close();
     g.setPaused(false);
     $('pause').classList.add('hidden');
     if (g.state === 'replay') g.exitReplay();
@@ -195,6 +212,35 @@ export class UI {
     $('seedGo').onclick = go;
     $<HTMLInputElement>('seedIn').onkeydown = e => { if (e.key === 'Enter') go(); };
     $<HTMLInputElement>('seedIn').focus();
+  }
+
+  private openTracks() {
+    const list = savedTracks.list();
+    const rows = list.map(t => {
+      const rec = store.record(trackSeed(t.def));
+      return `<div class="row"><span class="nm">${esc(t.def.name)}<small class="muted"> · ${t.def.points.length} pts</small></span><span class="tm">${rec ? fmtTime(rec.best) : ''}</span>
+        <button class="btn small primary" data-tplay="${t.id}">Race</button><button class="btn small" data-tedit="${t.id}">Edit</button><button class="btn small" data-tdel="${t.id}">✕</button></div>`;
+    }).join('');
+    this.openModal('My tracks', `${rows || '<div class="note">No saved tracks yet — build one in the Track Builder!</div>'}
+      <div class="field">Open a shared track link<input type="text" id="tCode" placeholder="Paste a ?track=… link" /></div>
+      <div class="btn-row"><button class="btn" id="tOpen">Race shared track</button><button class="btn primary" id="tNew">🛠 New track</button></div>`);
+    const find = (id: string) => list.find(t => t.id === id)!;
+    $('modalBody').querySelectorAll<HTMLElement>('[data-tplay]').forEach(b => b.onclick = async () => { const t = find(b.dataset.tplay!); this.closeModal(); await this.game.load(trackSeed(t.def), 'track', t.def.name, 'ready', t.def); });
+    $('modalBody').querySelectorAll<HTMLElement>('[data-tedit]').forEach(b => b.onclick = async () => { const t = find(b.dataset.tedit!); this.closeModal(); await this.editor.open(t.def, t.id); });
+    $('modalBody').querySelectorAll<HTMLElement>('[data-tdel]').forEach(b => b.onclick = () => {
+      const t = find(b.dataset.tdel!);
+      if (!confirm(`Delete "${t.def.name}"? This can't be undone.`)) return;
+      savedTracks.remove(t.id); this.openTracks();
+    });
+    $('tNew').onclick = async () => { this.closeModal(); await this.editor.open(); };
+    $('tOpen').onclick = async () => {
+      const v = $<HTMLInputElement>('tCode').value.trim();
+      const code = v.includes('track=') ? v.split('track=')[1].split('&')[0] : v;
+      const def = decodeTrack(code);
+      if (!def) { this.toast('That link doesn\'t contain a track'); return; }
+      this.closeModal();
+      await this.game.load(trackSeed(def), 'track', def.name, 'ready', def);
+    };
   }
 
   private openPast() {
@@ -265,6 +311,7 @@ export class UI {
       <div class="field">Ghost to race<select id="setGhost"><option value="pb">My personal best</option><option value="wr">World record</option><option value="none">No ghost</option></select></div>
       <div class="field">Speed units<select id="setUnits"><option value="kmh">km/h</option><option value="mph">mph</option></select></div>
       <label class="check"><input type="checkbox" id="setMap" ${s.showMinimap ? 'checked' : ''}/> Show minimap</label>
+      <label class="check"><input type="checkbox" id="setDyn" ${s.dynamicRes ? 'checked' : ''}/> Dynamic resolution (smoother on slower computers)</label>
       <label class="check"><input type="checkbox" id="setShowGhost" ${s.showGhost ? 'checked' : ''}/> Show ghost car</label>
       <button class="btn primary" id="setSave">Save</button>
       <div class="note">Quality changes rebuild the current map.</div>`);
@@ -286,6 +333,7 @@ export class UI {
       s.ghostTarget = gt;
       s.units = $<HTMLSelectElement>('setUnits').value as typeof s.units;
       s.showMinimap = $<HTMLInputElement>('setMap').checked;
+      s.dynamicRes = $<HTMLInputElement>('setDyn').checked;
       s.showGhost = $<HTMLInputElement>('setShowGhost').checked;
       g.ghostVisible = s.showGhost;
       store.saveSettings(); store.saveProfile();
