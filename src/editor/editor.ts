@@ -1,12 +1,13 @@
 // Track Builder: place road control points on the terrain, add ramps and boost pads,
 // preview the real road, test drive, save and share.
 import * as THREE from 'three';
-import { World, TrackDef, TRACK_BOUNDS, TRACK_MIN_LENGTH } from '../world/gen';
+import { World, TrackDef, TRACK_BOUNDS, TRACK_MIN_LENGTH, PropType, Weather } from '../world/gen';
+import { hub } from '../game/net';
 import { BIOMES, BIOME_ORDER, BiomeId, Surface } from '../world/biomes';
 import type { Game } from '../game/game';
 import { blankTrack, normalise, savedTracks, shareLink, trackSeed } from './tracks';
 
-type Tool = 'add' | 'delete' | 'ramp' | 'pad';
+type Tool = 'add' | 'delete' | 'ramp' | 'pad' | 'prop' | 'branch';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const esc = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
@@ -36,6 +37,9 @@ export class TrackEditor {
   private matHover = new THREE.MeshBasicMaterial({ color: 0xffd36b, depthTest: false });
   private matRamp = new THREE.MeshBasicMaterial({ color: 0xf2a63a, depthTest: false });
   private matPad = new THREE.MeshBasicMaterial({ color: 0x3fd6ff, depthTest: false });
+  private matProp = new THREE.MeshBasicMaterial({ color: 0x9b6bd6, depthTest: false });
+  private matBranch = new THREE.MeshBasicMaterial({ color: 0xffb84a, transparent: true, opacity: 0.85, depthTest: false, side: THREE.DoubleSide });
+  private branchDraft: number[] = []; // x,z pairs clicked so far for a split route
   private ribbonMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.85, depthTest: false, side: THREE.DoubleSide });
 
   constructor(private game: Game) {
@@ -113,7 +117,7 @@ export class TrackEditor {
     cam.fov = 55; cam.updateProjectionMatrix();
     // keep markers a readable size on screen
     const s = THREE.MathUtils.clamp(this.dist * 0.009, 1.5, 18);
-    for (const c of this.overlay.children) if (c.userData.marker) c.scale.setScalar(s * (c.userData.big ?? 1));
+    for (const c of this.overlay.children) if (c.userData.marker && !c.userData.fixed) c.scale.setScalar(s * (c.userData.big ?? 1));
   }
   focus() { return this.target; }
 
@@ -210,11 +214,42 @@ export class TrackEditor {
         const pi = this.pointUnder(e, this.def.points);
         const ri = this.pointUnder(e, this.def.ramps);
         const bi = this.pointUnder(e, this.def.pads);
+        const si = this.pointUnder(e, (this.def.props ?? []).map(p => [p[1], p[2]]));
+        const vi = this.pointUnder(e, (this.def.branches ?? []).map(b => [b[4], b[5]]));
         this.pushHistory();
         if (pi >= 0) this.def.points.splice(pi, 1);
         else if (ri >= 0) this.def.ramps.splice(ri, 1);
         else if (bi >= 0) this.def.pads.splice(bi, 1);
+        else if (si >= 0) this.def.props!.splice(si, 1);
+        else if (vi >= 0) this.def.branches!.splice(vi, 1);
         else this.history.pop();
+        this.refresh(); break;
+      }
+      case 'prop': {
+        if (!g) break;
+        const type = $<HTMLSelectElement>('edProp').value as PropType;
+        let rot = 0;
+        const sn = this.snapToPath(g.x, g.z, 30);
+        if (sn) rot = Math.atan2(-sn.tz, sn.tx); // walls line up with the road
+        if (type === 'boulder' && !sn) { this.toast('Place boulders on the road', 'They roll back and forth across it'); break; }
+        this.pushHistory();
+        (this.def.props ??= []).push([type, g.x, g.z, rot]);
+        this.refresh(); break;
+      }
+      case 'branch': {
+        if (!g) break;
+        const needRoad = this.branchDraft.length === 0 || this.branchDraft.length === 4;
+        const sn = needRoad ? this.snapToPath(g.x, g.z) : null;
+        if (needRoad && !sn) { this.toast('Click on the road', this.branchDraft.length ? 'Finish the split route back on the road' : 'Start the split route on the road'); break; }
+        this.branchDraft.push(sn ? sn.x : g.x, sn ? sn.z : g.z);
+        if (this.branchDraft.length === 6) {
+          const [ax, az, mx, mz, bx, bz] = this.branchDraft;
+          this.pushHistory();
+          (this.def.branches ??= []).push([ax, az, bx, bz, mx, mz]);
+          this.branchDraft = [];
+          this.toast('Split route added', 'Players can take either way');
+        }
+        this.setTool('branch');
         this.refresh(); break;
       }
       case 'ramp': case 'pad': {
@@ -260,25 +295,32 @@ export class TrackEditor {
     this.refresh();
   }
 
-  private snapToPath(x: number, z: number) {
+  private snapToPath(x: number, z: number, maxD = Math.max(12, this.dist * 0.02)) {
     const path = World.trackPath(this.def.points);
     if (!path) return null;
-    let best = null as null | { x: number; z: number }, bd = Math.max(12, this.dist * 0.02);
-    for (const p of path) { const d = Math.hypot(p.x - x, p.z - z); if (d < bd) { bd = d; best = p; } }
-    return best;
+    let bi = -1, bd = maxD;
+    path.forEach((p, i) => { const d = Math.hypot(p.x - x, p.z - z); if (d < bd) { bd = d; bi = i; } });
+    if (bi < 0) return null;
+    const a = path[Math.max(0, bi - 1)], c = path[Math.min(path.length - 1, bi + 1)];
+    const l = Math.hypot(c.x - a.x, c.z - a.z) || 1;
+    return { x: path[bi].x, z: path[bi].z, tx: (c.x - a.x) / l, tz: (c.z - a.z) / l };
   }
 
   private pushHistory() { this.history.push(JSON.stringify(this.def)); if (this.history.length > 80) this.history.shift(); }
   undo() { const h = this.history.pop(); if (h) { this.def = JSON.parse(h); this.refresh(); this.syncPanel(); } }
 
   private setTool(t: Tool) {
+    if (t !== this.tool) this.branchDraft = [];
     this.tool = t;
+    $('edPropRow').classList.toggle('hidden', t !== 'prop');
     document.querySelectorAll<HTMLElement>('[data-etool]').forEach(b => b.classList.toggle('on', b.dataset.etool === t));
     const hints: Record<Tool, string> = {
       add: 'Click to add road points (click on the line to insert one). Drag points to move them.',
       delete: 'Click a point, ramp or boost pad to remove it.',
       ramp: 'Click on the road to place a jump ramp. Shift+click for a big ramp.',
       pad: 'Click on the road to place a boost pad.',
+      prop: 'Pick a scenery type, then click to place it. Walls line up with the road; boulders roll across it.',
+      branch: ['Split route: click the road where it should branch off.', 'Now click where the split route should go through.', 'Click the road where it rejoins.'][Math.min(2, this.branchDraft.length / 2)],
     };
     $('edHint').textContent = hints[t];
   }
@@ -293,11 +335,15 @@ export class TrackEditor {
     this.pathLen = path ? (path.length - 1) * 4 : 0;
     if (path && path.length > 1) {
       // self-crossing check (same rule as the generator)
-      let cross = -1;
+      let parallel = false;
       outer: for (let i = 0; i < path.length; i += 2) for (let k = i + 30; k < path.length; k += 2) {
-        if (Math.hypot(path[i].x - path[k].x, path[i].z - path[k].z) < 15.2) { cross = i; break outer; }
+        if (Math.hypot(path[i].x - path[k].x, path[i].z - path[k].z) >= 15.2) continue;
+        const ta = path[Math.min(path.length - 1, i + 1)], tb = path[Math.max(0, i - 1)], ka = path[Math.min(path.length - 1, k + 1)], kb = path[Math.max(0, k - 1)];
+        const ax = ta.x - tb.x, az = ta.z - tb.z, bx = ka.x - kb.x, bz = ka.z - kb.z;
+        const cos = Math.abs(ax * bx + az * bz) / ((Math.hypot(ax, az) * Math.hypot(bx, bz)) || 1);
+        if (cos > 0.82) { parallel = true; break outer; } // crossing at an angle becomes an overpass
       }
-      if (cross >= 0) this.problems.push('The road crosses or touches itself');
+      if (parallel) this.problems.push('Parts of the road run alongside each other — spread them apart or cross at an angle');
       if (this.pathLen < TRACK_MIN_LENGTH) this.problems.push(`Too short: ${Math.round(this.pathLen)} m of ${TRACK_MIN_LENGTH} m minimum`);
       const pos: number[] = [], idx: number[] = [];
       const half = Math.max(3, this.dist * 0.004);
@@ -337,6 +383,30 @@ export class TrackEditor {
     for (const [x, z, big] of this.def.ramps) {
       const m = new THREE.Mesh(this.sphereGeo, this.matRamp); m.position.set(x, yAt(x, z), z); m.userData.marker = true; m.userData.big = big ? 1.3 : 0.9; m.renderOrder = 21; this.overlay.add(m);
     }
+    for (const [, x, z] of this.def.props ?? []) {
+      const m = new THREE.Mesh(this.sphereGeo, this.matProp); m.position.set(x, yAt(x, z), z); m.userData.marker = true; m.userData.big = 0.8; m.renderOrder = 21; this.overlay.add(m);
+    }
+    for (let i = 0; i < this.branchDraft.length; i += 2) {
+      const [x, z] = [this.branchDraft[i], this.branchDraft[i + 1]];
+      const m = new THREE.Mesh(this.sphereGeo, this.matHover); m.position.set(x, yAt(x, z), z); m.userData.marker = true; m.userData.big = 1; m.renderOrder = 21; this.overlay.add(m);
+    }
+    for (const [ax, az, bx, bz, mx, mz] of this.def.branches ?? []) {
+      const m = new THREE.Mesh(this.sphereGeo, this.matRamp); m.position.set(mx, yAt(mx, mz), mz); m.userData.marker = true; m.userData.big = 1.1; m.renderOrder = 21; this.overlay.add(m);
+      const path = World.trackPath([[ax, az], [mx, mz], [bx, bz]]);
+      if (path) {
+        const pos: number[] = [], idx: number[] = [];
+        path.forEach((p, i) => {
+          const a = path[Math.max(0, i - 1)], b = path[Math.min(path.length - 1, i + 1)];
+          let tx = b.x - a.x, tz = b.z - a.z; const l = Math.hypot(tx, tz) || 1; tx /= l; tz /= l;
+          const y = Math.max(w.height(p.x, p.z), w.biome.waterLevel) + 1.4, hw = Math.max(2, this.dist * 0.003);
+          pos.push(p.x - tz * hw, y, p.z + tx * hw, p.x + tz * hw, y, p.z - tx * hw);
+          if (i < path.length - 1) { const v = i * 2; idx.push(v, v + 1, v + 2, v + 1, v + 3, v + 2); }
+        });
+        const gg = new THREE.BufferGeometry(); gg.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); gg.setIndex(idx);
+        const rib = new THREE.Mesh(gg, this.matBranch); rib.userData.marker = true; rib.userData.fixed = true; rib.renderOrder = 19; rib.frustumCulled = false;
+        this.overlay.add(rib);
+      }
+    }
     for (const [x, z] of this.def.pads) {
       const m = new THREE.Mesh(this.sphereGeo, this.matPad); m.position.set(x, yAt(x, z), z); m.userData.marker = true; m.userData.big = 0.9; m.renderOrder = 21; this.overlay.add(m);
     }
@@ -358,6 +428,13 @@ export class TrackEditor {
     $<HTMLInputElement>('edName').addEventListener('input', e => { this.def.name = (e.target as HTMLInputElement).value.slice(0, 40); });
     $('edDice').addEventListener('click', async () => { this.pushHistory(); this.def.terrain = Math.random().toString(36).slice(2, 8); $<HTMLInputElement>('edTerrain').value = this.def.terrain; await this.rebuildWorld(false); });
     $<HTMLInputElement>('edTerrain').addEventListener('change', async e => { this.pushHistory(); this.def.terrain = (e.target as HTMLInputElement).value.trim().slice(0, 24) || 'x'; await this.rebuildWorld(false); });
+    $<HTMLSelectElement>('edWeather').addEventListener('change', e => { this.pushHistory(); this.def.weather = (e.target as HTMLSelectElement).value as Weather; this.syncStats(); });
+    $<HTMLInputElement>('edBank').addEventListener('change', e => { this.pushHistory(); this.def.banking = (e.target as HTMLInputElement).checked; this.syncStats(); });
+    $('edPublish').addEventListener('click', async () => {
+      if (!this.drivable()) return;
+      try { const id = await hub.publish(normalise(this.def)); this.toast('🌍 Published!', `"${this.def.name}" is now in Community tracks (id ${id})`); }
+      catch (err) { this.toast('Could not publish', 'The community hub needs the online server'); }
+    });
     $('edUndo').addEventListener('click', () => this.undo());
     $('edClear').addEventListener('click', () => { if (!this.def.points.length) return; this.pushHistory(); this.def.points = []; this.def.ramps = []; this.def.pads = []; this.refresh(); this.toast('Track cleared', 'Ctrl+Z to undo'); });
     $('edPreview').addEventListener('click', async () => { if (this.def.points.length < 2) { this.toast('Add at least 2 points first'); return; } await this.rebuildWorld(true); this.toast('Road built', 'Bridges, tunnels and terrain cuts are now shown'); });
@@ -376,13 +453,16 @@ export class TrackEditor {
     $<HTMLSelectElement>('edBiome').value = this.def.biome;
     $<HTMLInputElement>('edTerrain').value = this.def.terrain;
     $<HTMLSelectElement>('edSurface').value = this.def.surface ?? '';
+    $<HTMLSelectElement>('edWeather').value = this.def.weather ?? 'clear';
+    $<HTMLInputElement>('edBank').checked = !!this.def.banking;
     this.setTool(this.tool);
     this.syncStats();
   }
 
   private syncStats() {
     const stale = this.roadBuiltFor && this.roadBuiltFor !== JSON.stringify(this.def);
-    $('edStats').innerHTML = `<b>${(this.pathLen / 1000).toFixed(2)} km</b> · ${this.def.points.length} points · ${this.def.ramps.length} ramps · ${this.def.pads.length} boost pads`;
+    $('edStats').innerHTML = `<b>${(this.pathLen / 1000).toFixed(2)} km</b> · ${this.def.points.length} points · ${this.def.ramps.length} ramps · ${this.def.pads.length} boost · ${(this.def.props ?? []).length} scenery · ${(this.def.branches ?? []).length} splits`;
+    $<HTMLButtonElement>('edPublish').disabled = this.problems.length > 0;
     $('edProblems').innerHTML = this.problems.map(p => `<div class="err">⚠ ${esc(p)}</div>`).join('') + (stale ? '<div class="note" style="text-align:left">Road preview is out of date — press Preview road to rebuild it.</div>' : '');
     $<HTMLButtonElement>('edDrive').disabled = this.problems.length > 0;
     $<HTMLButtonElement>('edShare').disabled = this.problems.length > 0;

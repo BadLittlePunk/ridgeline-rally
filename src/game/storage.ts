@@ -1,5 +1,7 @@
 // Local persistence: profile, settings, personal records, achievements and unlocks.
-import { CarLook, DEFAULT_LOOK, BodyKind, WheelStyle, Accessory } from '../vehicle/carModel';
+import { CarLook, DEFAULT_LOOK, BodyKind, WheelStyle, Accessory, Stripe, Sticker } from '../vehicle/carModel';
+import type { CarClass } from '../vehicle/physics';
+import { levelOf } from './features';
 import type { RunData } from './ghost';
 
 export interface Settings {
@@ -11,6 +13,8 @@ export interface Settings {
   units: 'kmh' | 'mph';
   showMinimap: boolean;
   dynamicRes: boolean;
+  weather: 'auto' | 'clear';
+  music: number;
 }
 
 export interface Profile {
@@ -20,6 +24,14 @@ export interface Profile {
   achievements: Record<string, number>; // id -> unlocked timestamp
   stats: { races: number; finishes: number; dailies: string[]; driftDistance: number; maxAir: number; boosts: number; biomes: string[]; shortcuts: number; crashes: number; multiFinishes: number; ghostsBeaten: number };
   friends: { id: string; name: string }[];
+  xp: number;
+  carClass: CarClass;
+  club: string;
+  medals: Record<string, number>;     // best medal per track (0-4)
+  coins: Record<string, number[]>;    // collected coin indices per map
+  tutorialDone: boolean;
+  bestDrift: number;
+  weeklies: string[];
 }
 
 export interface Record_ { best: number; splits: number[]; date: string; }
@@ -35,12 +47,12 @@ function randomName() {
 }
 
 export const store = {
-  settings: load<Settings>('settings', { quality: 'high', volume: 0.6, fov: 70, showGhost: true, ghostTarget: 'pb', units: 'kmh', showMinimap: true, dynamicRes: true }),
+  settings: load<Settings>('settings', { quality: 'high', volume: 0.6, fov: 70, showGhost: true, ghostTarget: 'pb', units: 'kmh', showMinimap: true, dynamicRes: true, weather: 'auto', music: 0.35 }),
   profile: load<Profile>('profile', {
     id: crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2),
     name: randomName(), look: { ...DEFAULT_LOOK }, achievements: {},
     stats: { races: 0, finishes: 0, dailies: [], driftDistance: 0, maxAir: 0, boosts: 0, biomes: [], shortcuts: 0, crashes: 0, multiFinishes: 0, ghostsBeaten: 0 },
-    friends: [],
+    friends: [], xp: 0, carClass: 'rally', club: '', medals: {}, coins: {}, tutorialDone: false, bestDrift: 0, weeklies: [],
   }),
   saveSettings() { save('settings', this.settings); },
   saveProfile() { save('profile', this.profile); },
@@ -61,6 +73,9 @@ export const store = {
 // ensure stats shape after upgrades
 store.profile.stats = { ...{ races: 0, finishes: 0, dailies: [], driftDistance: 0, maxAir: 0, boosts: 0, biomes: [], shortcuts: 0, crashes: 0, multiFinishes: 0, ghostsBeaten: 0 }, ...store.profile.stats };
 store.profile.friends ??= [];
+store.profile.xp ??= 0; store.profile.carClass ??= 'rally'; store.profile.club ??= ''; store.profile.medals ??= {};
+store.profile.coins ??= {}; store.profile.tutorialDone ??= false; store.profile.bestDrift ??= 0; store.profile.weeklies ??= [];
+store.profile.look = { ...DEFAULT_LOOK, ...store.profile.look };
 store.saveProfile();
 
 // ------------------------------------------------------------------ achievements
@@ -80,6 +95,13 @@ export const ACHIEVEMENTS: Achievement[] = [
   { id: 'ghost', name: 'Ghostbuster', desc: 'Beat a ghost to the finish', check: p => p.stats.ghostsBeaten >= 1 },
   { id: 'multi', name: 'Social Racer', desc: 'Finish a multiplayer race', check: p => p.stats.multiFinishes >= 1 },
   { id: 'crash_25', name: 'Bumper Cars', desc: 'Have 25 big impacts', check: p => p.stats.crashes >= 25 },
+  { id: 'gold', name: 'Golden Touch', desc: 'Earn a gold medal', check: p => Object.values(p.medals).some(m => m >= 3) },
+  { id: 'author', name: 'Untouchable', desc: 'Beat an author time', check: p => Object.values(p.medals).some(m => m >= 4) },
+  { id: 'coins_10', name: 'Treasure Hunter', desc: 'Find all 10 coins on one map', check: p => Object.values(p.coins).some(c => c.length >= 10) },
+  { id: 'drift_score', name: 'Smoke Show', desc: 'Score 20,000 in a drift run', check: p => p.bestDrift >= 20000 },
+  { id: 'weekly', name: 'Weekend Warrior', desc: 'Finish a weekly challenge', check: p => p.weeklies.length >= 1 },
+  { id: 'school', name: 'Graduate', desc: 'Finish the tutorial', check: p => p.tutorialDone },
+  { id: 'level_10', name: 'Veteran', desc: 'Reach level 10', check: p => levelOf(p.xp) >= 10 },
 ];
 
 export function checkAchievements(): Achievement[] {
@@ -111,4 +133,22 @@ export const ACCESSORIES: Item<Accessory>[] = [
 ];
 export const PAINTS = [0xf2b632, 0xef6a4c, 0x3d9be9, 0x4fbf6a, 0xf4f1e8, 0x2f2f38, 0xb85cd6, 0xff8fb1, 0x2ec4b6, 0xe8503a, 0x8a6a4a, 0x9fb4c8];
 
-export const isUnlocked = (req?: string) => !req || !!store.profile.achievements[req];
+export const STRIPES: Item<Stripe>[] = [
+  { id: 'none', name: 'None' }, { id: 'side', name: 'Side Stripe' }, { id: 'racing', name: 'Racing Stripes', req: 'lvl:2' }, { id: 'twotone', name: 'Two-Tone', req: 'lvl:4' },
+];
+export const STICKERS: Item<Sticker>[] = [
+  { id: 'none', name: 'None' }, { id: 'star', name: 'Star' }, { id: 'flame', name: 'Flame', req: 'lvl:3' }, { id: 'bolt', name: 'Lightning', req: 'lvl:5' }, { id: 'heart', name: 'Heart', req: 'lvl:7' },
+];
+export const CLASS_REQ: Record<CarClass, string | undefined> = { rally: undefined, muscle: 'lvl:3', buggy: 'lvl:5' };
+
+/** req is an achievement id or 'lvl:N' */
+export const isUnlocked = (req?: string) => !req || (req.startsWith('lvl:') ? levelOf(store.profile.xp) >= +req.slice(4) : !!store.profile.achievements[req]);
+export const reqLabel = (req: string | undefined, achName: (id: string) => string) => !req ? '' : req.startsWith('lvl:') ? `Reach level ${req.slice(4)}` : achName(req);
+
+/** Award XP; returns levels gained. */
+export function addXp(n: number): number {
+  const before = levelOf(store.profile.xp);
+  store.profile.xp += Math.max(0, Math.round(n));
+  store.saveProfile();
+  return levelOf(store.profile.xp) - before;
+}

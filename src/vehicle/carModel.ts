@@ -5,6 +5,8 @@ import * as THREE from 'three';
 export type BodyKind = 'hatch' | 'wagon' | 'pickup' | 'van' | 'coupe';
 export type WheelStyle = 'classic' | 'sport' | 'offroad' | 'steelie';
 export type Accessory = 'none' | 'roofrack' | 'spoiler' | 'roofbox' | 'flag' | 'bullbar' | 'lightbar';
+export type Stripe = 'none' | 'side' | 'racing' | 'twotone';
+export type Sticker = 'none' | 'star' | 'flame' | 'bolt' | 'heart';
 
 export interface CarLook {
   body: BodyKind;
@@ -12,9 +14,19 @@ export interface CarLook {
   wheels: WheelStyle;
   accessory: Accessory;
   trail: 'none' | 'smoke' | 'sparkle' | 'rainbow' | 'fire';
+  stripe?: Stripe;
+  color2?: number;
+  number?: number;      // door number 0-99, -1 for none
+  sticker?: Sticker;
 }
 
-export const DEFAULT_LOOK: CarLook = { body: 'hatch', paint: 0xf2b632, wheels: 'classic', accessory: 'none', trail: 'none' };
+export const DEFAULT_LOOK: CarLook = { body: 'hatch', paint: 0xf2b632, wheels: 'classic', accessory: 'none', trail: 'none', stripe: 'none', color2: 0xf4f1e8, number: -1, sticker: 'none' };
+
+function decalTexture(draw: (g: CanvasRenderingContext2D) => void): THREE.CanvasTexture {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const g = c.getContext('2d')!; draw(g);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
 
 export const WHEEL_RADIUS = 0.36;
 export const WHEEL_POS: [number, number, number][] = [
@@ -152,6 +164,29 @@ export function buildCar(look: CarLook, opts: { ghost?: boolean; ghostColor?: nu
     trim.position.set(sd * (W / 2 + 0.05), 0.25, 0.1);
     body.add(trim);
   }
+  // livery (cosmetic)
+  if (!opts.ghost) {
+    const c2 = M(look.color2 ?? 0xf4f1e8);
+    if (look.stripe === 'side') for (const sd of [-1, 1]) { const st = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.12, len - 0.6), c2); st.position.set(sd * (W / 2 + 0.06), 0.3, 0.1); body.add(st); }
+    if (look.stripe === 'twotone') for (const sd of [-1, 1]) { const st = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.26, len - 0.3), c2); st.position.set(sd * (W / 2 + 0.055), 0.04, 0.1); body.add(st); }
+    if (look.stripe === 'racing') for (const x of [-0.2, 0.2]) {
+      const hood = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.02, 0.95), c2); hood.position.set(x, 0.52, len / 2 - 0.4); hood.rotation.x = 0.1; body.add(hood);
+      const rf = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.02, roofLen * 0.95), c2); rf.position.set(x, roofY + 0.07, roof.position.z); body.add(rf);
+    }
+    if (look.number !== undefined && look.number >= 0) {
+      const tex = decalTexture(g => { g.fillStyle = '#fffaf0'; g.beginPath(); g.arc(64, 64, 58, 0, Math.PI * 2); g.fill(); g.fillStyle = '#1d1f24'; g.font = '900 72px system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(String(look.number), 64, 70); });
+      const nm = new THREE.MeshLambertMaterial({ map: tex, transparent: true }); allMats.push(nm);
+      for (const sd of [-1, 1]) { const pl = new THREE.Mesh(new THREE.PlaneGeometry(0.5, 0.5), nm); pl.position.set(sd * (W / 2 + 0.065), 0.28, -0.1); pl.rotation.y = sd * Math.PI / 2; body.add(pl); }
+    }
+    if (look.sticker && look.sticker !== 'none') {
+      const glyph = { star: '★', flame: '🔥', bolt: '⚡', heart: '♥' }[look.sticker];
+      const col = { star: '#ffd23f', flame: '#ff6a2a', bolt: '#ffe14a', heart: '#ff4f7b' }[look.sticker];
+      const tex = decalTexture(g => { g.fillStyle = col; g.font = '100px system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(glyph, 64, 70); });
+      const sm = new THREE.MeshLambertMaterial({ map: tex, transparent: true }); allMats.push(sm);
+      const pl = new THREE.Mesh(new THREE.PlaneGeometry(0.6, 0.6), sm); pl.rotation.x = -Math.PI / 2 + 0.1; pl.position.set(0, 0.54, len / 2 - 0.45); body.add(pl);
+    }
+  }
+
   // accessories
   switch (look.accessory) {
     case 'roofrack': {

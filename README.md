@@ -81,3 +81,19 @@ Free services sleep after a quiet spell, so the first visit afterwards takes abo
 **Keep leaderboards across restarts (optional, free):** create a free Postgres database at https://neon.tech (or Supabase), copy its connection string, and set it as `DATABASE_URL` in the Render service's **Environment** tab. Without it, records are kept in a file that Render's free tier wipes on every restart or deploy.
 
 **Custom address:** in Render, go to **Settings → Custom Domains** and add your domain. For a free subdomain, request one from https://is-a.dev (e.g. `ridgeline.is-a.dev`) with a CNAME pointing at your `onrender.com` address.
+
+## Modes and features
+
+- **Daily / Past Days / Weekly Challenge**: the weekly map is longer and harder, with a narrower road and more jumps.
+- **Drift Mode**: score points for drift angle × speed. Chain drifts for up to an ×8 multiplier; a crash loses the current chain. It has its own leaderboard.
+- **Medals**: bronze, silver, gold and 💎 author times, estimated from each route's corners.
+- **Weather and time of day**: clear, sunset, night (headlights and stars), rain (lower grip), fog, snow.
+- **Coins**: 10 hidden per map: over jumps, on shortcuts and off the racing line.
+- **Car classes**: Rally, Muscle and Buggy handle differently, and each has a separate leaderboard.
+- **Garage**: bodies, paint, wheels, trails, extras, livery (stripes, colours, door number, stickers). Player levels and XP unlock items.
+- **Track Builder**: road points, ramps, boost pads, scenery (cones, barrels, walls, houses, trees, rocks), rolling boulders, split routes, banked corners, weather. Where the road crosses itself at an angle it becomes an overpass. **Publish** sends tracks to the **Community** hub, which supports ratings, play counts and a track of the day.
+- **Multiplayer**: public and private rooms, chat and emotes.
+- **Social**: friends, club tags with club standings on leaderboards, and ⚔ challenge links that let a friend race your ghost.
+- **Photo mode**: from the pause menu. Free camera, filters, saves a PNG.
+- **Tutorial**: Driving School teaches drifting, boosting, jumping and recovery.
+- **Music**: procedural background music. Volume is in Settings.

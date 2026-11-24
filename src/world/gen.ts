@@ -12,6 +12,7 @@ export interface RoadSample {
   bridge: number;              // 0..1 bridge weight
   tunnel: boolean;
   grade: number;
+  bank: number;                // banking slope (height change per metre to the right)
 }
 
 export interface Road {
@@ -26,6 +27,12 @@ export interface Ramp { x: number; y: number; z: number; dx: number; dz: number;
 export interface Pad { x: number; y: number; z: number; dx: number; dz: number; }
 export interface Checkpoint { x: number; y: number; z: number; dx: number; dz: number; halfWidth: number; s: number; sampleIndex: number; }
 
+export type Weather = 'clear' | 'sunset' | 'night' | 'rain' | 'fog' | 'snow';
+export const WEATHERS: Weather[] = ['clear', 'sunset', 'night', 'rain', 'fog', 'snow'];
+export type PropType = 'cone' | 'barrel' | 'wall' | 'house' | 'tree' | 'rock' | 'boulder';
+export interface Prop { type: PropType; x: number; y: number; z: number; rot: number; }
+export interface Mover { x: number; y: number; z: number; ax: number; az: number; amp: number; period: number; phase: number; r: number; }
+
 export interface NearestRoad {
   found: boolean;
   road: number;
@@ -36,6 +43,7 @@ export interface NearestRoad {
   y: number; w: number; bridge: number; tunnel: boolean; surface: Surface;
   s: number;
   tx: number; tz: number;
+  bank: number;
 }
 
 export interface GroundHit { h: number; nx: number; ny: number; nz: number; surface: Surface; onRoad: boolean; water: boolean; }
@@ -55,12 +63,16 @@ export interface TrackDef {
   pads: [number, number][];              // boost pads
   surface?: Surface;                     // road surface override
   width?: number;                        // road half-width override
+  weather?: Weather;
+  banking?: boolean;                     // bank the corners
+  props?: [PropType, number, number, number][];            // type, x, z, rotation
+  branches?: [number, number, number, number, number, number][]; // split route: from (x,z) to (x,z) via (x,z)
 }
 
 export const TRACK_MIN_LENGTH = 300;
 export const TRACK_BOUNDS = PLAY_HALF * 0.9;
 
-export interface WorldOptions { seed: string; biome?: BiomeId; track?: TrackDef; }
+export interface WorldOptions { seed: string; biome?: BiomeId; track?: TrackDef; hard?: boolean; weather?: Weather; }
 
 export class World {
   readonly seedStr: string;
@@ -94,12 +106,21 @@ export class World {
 
   /** set when built from a TrackDef */
   readonly track: TrackDef | null;
+  readonly hard: boolean;
+  weather: Weather = 'clear';
+  /** grip multiplier from weather (wet / snowy roads) */
+  weatherGrip = 1;
+  coins: { x: number; y: number; z: number }[] = [];
+  props: Prop[] = [];
+  movers: Mover[] = [];
+  crossPoints: { x: number; z: number; r: number }[] = [];
   /** problems that make a custom track undrivable (empty when fine) */
   trackErrors: string[] = [];
 
   constructor(opts: WorldOptions) {
     this.seedStr = opts.seed;
     this.track = opts.track ?? null;
+    this.hard = !!opts.hard;
     // custom tracks take their landscape from the terrain seed so editing points never reshapes the land
     this.seed = hashString(this.track ? 'terrain:' + this.track.terrain : opts.seed);
     const r0 = new RNG(this.seed);
@@ -107,7 +128,61 @@ export class World {
     this.biome = BIOMES[biomeId];
     this.noise = new Noise2D(this.seed ^ 0x1234);
     this.noise2 = new Noise2D(this.seed ^ 0xabcdef);
+    this.weather = opts.weather ?? this.track?.weather ?? this.pickWeather();
+    this.weatherGrip = this.weather === 'rain' ? 0.82 : this.weather === 'snow' ? 0.78 : 1;
     if (this.track) this.generateTrack(this.track); else this.generate();
+    this.placeCoins();
+  }
+
+  private pickWeather(): Weather {
+    const r = new RNG(this.seed ^ 0x3ea7).next();
+    const table: [Weather, number][] = this.biome.id === 'snow' ? [['clear', 0.4], ['snow', 0.35], ['fog', 0.15], ['night', 0.1]]
+      : this.biome.id === 'desert' ? [['clear', 0.55], ['sunset', 0.3], ['night', 0.15]]
+      : [['clear', 0.45], ['sunset', 0.15], ['rain', 0.15], ['fog', 0.12], ['night', 0.13]];
+    let acc = 0;
+    for (const [w, p] of table) { acc += p; if (r < acc) return w; }
+    return 'clear';
+  }
+
+  /** Target times (ms) for medals, estimated from the route's corners. */
+  medalTimes(): { author: number; gold: number; silver: number; bronze: number } {
+    const s = this.roads[0]?.samples;
+    if (!s) return { author: 0, gold: 0, silver: 0, bronze: 0 };
+    const end = this.checkpoints.length ? this.checkpoints[this.checkpoints.length - 1].sampleIndex : s.length - 1;
+    let t = 2.5;
+    for (let i = 6; i < end; i++) {
+      const a = s[Math.max(0, i - 6)], c = s[Math.min(s.length - 1, i + 18)];
+      const curv = 1 - (a.tx * c.tx + a.tz * c.tz);
+      const v = (curv > 0.4 ? 15 : curv > 0.15 ? 20.5 : curv > 0.05 ? 26.5 : 32) * (0.9 + 0.1 * this.weatherGrip);
+      t += SAMPLE_SPACING / v;
+    }
+    const author = Math.round(t * 1000 * 0.93);
+    return { author, gold: Math.round(author * 1.07), silver: Math.round(author * 1.22), bronze: Math.round(author * 1.45) };
+  }
+
+  /** Hidden collectibles: above jumps, on shortcuts and off the racing line. */
+  private placeCoins() {
+    this.coins = [];
+    const main = this.roads[0];
+    if (!main) return;
+    const rng = new RNG(this.seed ^ 0xc0115);
+    const ms = main.samples;
+    for (const r of this.ramps) {
+      if (this.coins.length >= 4) break;
+      this.coins.push({ x: r.x + r.dx * (r.len + 11), y: r.y + r.height + 2.6, z: r.z + r.dz * (r.len + 11) });
+    }
+    for (const rd of this.roads) if (rd.kind === 'shortcut') { const q = rd.samples[Math.floor(rd.samples.length * 0.72)]; this.coins.push({ x: q.x, y: q.y + 1.3, z: q.z }); }
+    let tries = 0;
+    while (this.coins.length < 10 && tries++ < 300 && ms.length > 50) {
+      const i = rng.int(20, ms.length - 20), q = ms[i];
+      if (q.bridge > 0.2 || q.tunnel) continue;
+      const sd = rng.chance(0.5) ? 1 : -1, off = q.w + rng.range(10, 26);
+      const x = q.x - q.tz * sd * off, z = q.z + q.tx * sd * off;
+      const h = this.height(x, z);
+      if (h < this.biome.waterLevel + 0.5 || Math.abs(h - q.y) > 6) continue;
+      if (this.coins.some(c => Math.hypot(c.x - x, c.z - z) < 60)) continue;
+      this.coins.push({ x, y: h + 1.3, z });
+    }
   }
 
   get hasRoad() { return this.roads.length > 0; }
@@ -184,7 +259,7 @@ export class World {
     const fall = nr.tunnel ? 9 : shortcut ? 9 : 17;
     const t = 1 - smoothstep(inner, inner + fall, nr.dist);
     if (t <= 0) return b;
-    let target = nr.y - (visual ? 0.22 : 0);
+    let target = nr.y + clamp(nr.side, -nr.w, nr.w) * nr.bank - (visual ? 0.22 : 0);
     if (nr.bridge > 0) {
       const under = Math.min(b, nr.y - 2.5);
       target = lerp(target, under, smoothstep(0.15, 0.85, nr.bridge));
@@ -193,9 +268,13 @@ export class World {
   }
 
   // ---------------------------------------------------------------- queries
-  private _nr: NearestRoad = { found: false, road: 0, seg: 0, t: 0, dist: 0, side: 0, y: 0, w: 0, bridge: 0, tunnel: false, surface: 'asphalt', s: 0, tx: 1, tz: 0 };
+  private _nr: NearestRoad = { found: false, road: 0, seg: 0, t: 0, dist: 0, side: 0, y: 0, w: 0, bridge: 0, tunnel: false, surface: 'asphalt', s: 0, tx: 1, tz: 0, bank: 0 };
 
-  nearestRoad(x: number, z: number, maxDist: number, out: NearestRoad = this._nr): NearestRoad {
+  /**
+   * Nearest road segment. With y given (an object's height) overlapping roads at a crossing are
+   * resolved by height; without it the lower, non-bridge road wins (used for terrain shaping).
+   */
+  nearestRoad(x: number, z: number, maxDist: number, out: NearestRoad = this._nr, y?: number): NearestRoad {
     out.found = false;
     const gi = Math.floor((x - this.gridOrigin) / this.gridCell), gj = Math.floor((z - this.gridOrigin) / this.gridCell);
     if (gi < 0 || gj < 0 || gi >= this.gridN || gj >= this.gridN) return out;
@@ -217,7 +296,9 @@ export class World {
       // prefer the road that we are "inside" when roads overlap at junctions
       const w = lerp(a.w, c.w, t);
       if (d >= maxDist) continue;
-      const score = d - w;
+      const segY = a.y + (c.y - a.y) * t;
+      const br = a.bridge + (c.bridge - a.bridge) * t;
+      const score = d - w + (y === undefined ? (br > 0.5 ? 6 : 0) : Math.abs(y - segY) * 0.8);
       {
         if (out.found && score >= best) continue;
         best = score;
@@ -233,6 +314,7 @@ export class World {
         out.tunnel = a.tunnel && c.tunnel;
         out.surface = t < 0.5 ? a.surface : c.surface;
         out.s = a.s + (c.s - a.s) * t;
+        out.bank = a.bank + (c.bank - a.bank) * t;
       }
     }
     return out;
@@ -243,14 +325,15 @@ export class World {
 
   /** Ground surface under (x,z) for an object currently at height y. */
   ground(x: number, z: number, y: number, out: GroundHit = this._gh): GroundHit {
-    const nr = this.nearestRoad(x, z, this.maxInfluence, this._nr2);
+    const nr = this.nearestRoad(x, z, this.maxInfluence, this._nr2, y);
     const base = this.baseHeight(x, z);
     let h = nr.found ? this.carve(base, nr, false) : base;
     out.onRoad = false;
     out.water = false;
     let deck = false;
     if (nr.found && nr.dist < nr.w + (nr.bridge > 0.3 ? 1.1 : 0.6) && y > nr.y - 3) {
-      if (nr.y > h - 0.05) { h = nr.y; deck = true; }
+      const roadH = nr.y + clamp(nr.side, -nr.w, nr.w) * nr.bank;
+      if (roadH > h - 0.05 || nr.bridge > 0.5) { h = roadH; deck = true; }
       out.onRoad = true;
     }
     // normal
@@ -258,9 +341,10 @@ export class World {
       // road normal from its grade + gentle crown
       const road = this.roads[nr.road];
       const sm = road.samples[nr.seg];
-      const g = sm.grade;
-      const len = Math.sqrt(1 + g * g);
-      out.nx = -nr.tx * g / len; out.ny = 1 / len; out.nz = -nr.tz * g / len;
+      const g = sm.grade, kb = nr.bank;
+      const gx = nr.tx * g - nr.tz * kb, gz = nr.tz * g + nr.tx * kb;
+      const len = Math.sqrt(1 + gx * gx + gz * gz);
+      out.nx = -gx / len; out.ny = 1 / len; out.nz = -gz / len;
     } else {
       const e = 0.8;
       const hx = this.heightFast(x + e, z, nr) - this.heightFast(x - e, z, nr);
@@ -382,25 +466,59 @@ export class World {
     const errs: string[] = [];
     if (main.length < TRACK_MIN_LENGTH) errs.push(`Track is ${Math.round(main.length)} m — make it at least ${TRACK_MIN_LENGTH} m long`);
     const ms = main.samples;
-    // the road may not cross itself (no overpasses)
-    outer: for (let i = 0; i < ms.length; i += 2) {
+    // where the road meets itself at an angle the later part becomes an overpass;
+    // running alongside itself is not allowed
+    const avoid: number[] = [];
+    let tooClose = false;
+    for (let i = 0; i < ms.length; i += 2) {
       for (let k = i + 30; k < ms.length; k += 2) {
-        if (Math.hypot(ms[i].x - ms[k].x, ms[i].z - ms[k].z) < ms[i].w + ms[k].w + 4) { errs.push('The road crosses or touches itself — move points apart'); break outer; }
+        if (Math.hypot(ms[i].x - ms[k].x, ms[i].z - ms[k].z) >= ms[i].w + ms[k].w + 4) continue;
+        const cos = Math.abs(ms[i].tx * ms[k].tx + ms[i].tz * ms[k].tz);
+        if (cos > 0.82) { tooClose = true; continue; }
+        if (this.crossPoints.some(c => Math.hypot(c.x - ms[k].x, c.z - ms[k].z) < 30)) continue;
+        this.raiseOverpass(ms, i, k);
+        avoid.push(i, k);
+        this.crossPoints.push({ x: ms[k].x, z: ms[k].z, r: ms[k].w * 2 + 8 });
       }
     }
+    if (tooClose) errs.push('Parts of the road run alongside each other — spread them apart or cross at an angle');
+    if (t.banking) {
+      const raw = ms.map((_, i) => { const a = ms[Math.max(0, i - 3)], c = ms[Math.min(ms.length - 1, i + 3)]; return clamp(-(a.tx * c.tz - a.tz * c.tx) * 0.9, -0.2, 0.2); });
+      ms.forEach((q, i) => { let acc = 0, n = 0; for (let k = -4; k <= 4; k++) { const j = i + k; if (j >= 0 && j < ms.length) { acc += raw[j]; n++; } } q.bank = q.bridge > 0.5 ? 0 : acc / n; });
+    }
+    this.buildGrid();
+    // player-designed split routes
+    for (const br of t.branches ?? []) this.addBranch(br);
+    this.buildGrid();
     if (ms[0].y < b.waterLevel + 1) errs.push('The start is under water — move the first point onto land');
     this.trackErrors = errs;
 
-    // checkpoints spread evenly
+    // checkpoints spread evenly, away from overpasses and split routes
+    const blocked = (i: number) => avoid.some(a => Math.abs(a - i) < 14) || this.roads.some(r => r.kind === 'shortcut' && i >= r.joinA - 3 && i <= r.joinB + 3);
     const nCP = clamp(Math.round(main.length / 260), 2, 9);
     for (let k = 1; k <= nCP; k++) {
-      const i = Math.round((k / (nCP + 1)) * (ms.length - 1));
-      if (i < 12 || i > ms.length - 10) continue;
+      let i = Math.round((k / (nCP + 1)) * (ms.length - 1));
+      for (let tries = 0; blocked(i) && tries < 200; tries++) i += tries % 2 ? tries : -tries;
+      if (i < 12 || i > ms.length - 10 || blocked(i)) continue;
+      if (this.checkpoints.some(c => Math.abs(c.sampleIndex - i) < 12)) continue;
       const q = ms[i];
       this.checkpoints.push({ x: q.x, y: q.y, z: q.z, dx: q.tx, dz: q.tz, halfWidth: q.w + 1, s: q.s, sampleIndex: i });
     }
+    this.checkpoints.sort((p1, p2) => p1.s - p2.s);
     const fi = Math.max(8, ms.length - 4), fin = ms[fi];
     this.checkpoints.push({ x: fin.x, y: fin.y, z: fin.z, dx: fin.tx, dz: fin.tz, halfWidth: fin.w + 1, s: fin.s, sampleIndex: fi });
+
+    // scenery props and moving boulders
+    for (const [type, x, z, rot] of t.props ?? []) {
+      if (type === 'boulder') {
+        const nr = this.nearestRoad(x, z, 30, { ...this._nr });
+        if (!nr.found) continue;
+        const q = this.roads[nr.road].samples[nr.seg];
+        this.movers.push({ x: q.x, y: q.y, z: q.z, ax: -q.tz, az: q.tx, amp: q.w + 2.5, period: 3.2 + (this.movers.length % 3) * 0.6, phase: this.movers.length * 1.7, r: 1.7 });
+      } else {
+        this.props.push({ type, x, y: this.height(x, z), z, rot });
+      }
+    }
 
     // player-placed ramps and pads snap onto the road
     const snap = (x: number, z: number) => {
@@ -417,6 +535,53 @@ export class World {
     }
   }
 
+  /** Lift the later crossing section k at least 8 m above section i, with ramps either side. */
+  private raiseOverpass(ms: RoadSample[], i: number, k: number) {
+    const need = ms[i].y + 8 - ms[k].y;
+    const span = 10;
+    if (need > 0) {
+      const L = Math.ceil(need / 0.13 / SAMPLE_SPACING) + span;
+      for (let j = Math.max(0, k - L); j <= Math.min(ms.length - 1, k + L); j++) {
+        const dj = Math.abs(j - k);
+        const f = dj <= span ? 1 : smoothstep(L, span, dj);
+        ms[j].y += need * f;
+      }
+    }
+    for (let j = Math.max(0, k - span - 3); j <= Math.min(ms.length - 1, k + span + 3); j++) {
+      const dj = Math.abs(j - k);
+      ms[j].bridge = Math.max(ms[j].bridge, dj <= span ? 1 : 1 - (dj - span) / 3);
+      ms[j].tunnel = false;
+    }
+    for (let j = 1; j < ms.length - 1; j++) ms[j].grade = (ms[j + 1].y - ms[j - 1].y) / (2 * SAMPLE_SPACING);
+  }
+
+  /** A player-drawn alternative route joining two points of the main road. */
+  private addBranch([ax, az, bx, bz, mx, mz]: [number, number, number, number, number, number]) {
+    const main = this.roads[0];
+    const s = main.samples;
+    const idx = (x: number, z: number) => { let bi = -1, bd = 40; s.forEach((q, i) => { const d = Math.hypot(q.x - x, q.z - z); if (d < bd) { bd = d; bi = i; } }); return bi; };
+    let ia = idx(ax, az), ib = idx(bx, bz);
+    if (ia < 0 || ib < 0) return;
+    if (ia > ib) [ia, ib] = [ib, ia];
+    if (ib - ia < 15 || ia < 8 || ib > s.length - 8) return;
+    const A = s[ia], B = s[ib];
+    const ctrl = [
+      { x: A.x - A.tx * 8, z: A.z - A.tz * 8 }, { x: A.x, z: A.z }, { x: A.x + A.tx * 16, z: A.z + A.tz * 16 },
+      { x: mx, z: mz },
+      { x: B.x - B.tx * 16, z: B.z - B.tz * 16 }, { x: B.x, z: B.z }, { x: B.x + B.tx * 8, z: B.z + B.tz * 8 },
+    ];
+    const full = catmull(ctrl, SAMPLE_SPACING);
+    if (!full) return;
+    let i0 = 0, i1 = full.length - 1, d0 = 1e9, d1 = 1e9;
+    full.forEach((p, i) => { const e0 = Math.hypot(p.x - A.x, p.z - A.z), e1 = Math.hypot(p.x - B.x, p.z - B.z); if (e0 < d0) { d0 = e0; i0 = i; } if (e1 < d1) { d1 = e1; i1 = i; } });
+    const path = full.slice(i0, i1 + 1);
+    if (path.length < 8) return;
+    const road = this.buildRoad(this.roads.length, 'shortcut', path, 4.4, main.samples[0].surface, 0.3, 6, [A.y, B.y], false);
+    if (!road) return;
+    road.joinA = ia; road.joinB = ib;
+    this.roads.push(road);
+  }
+
   private tryGenerate(rng: RNG): boolean {
     const b = this.biome;
     const { ca, nLakes } = this.setupLandscape(rng);
@@ -424,10 +589,10 @@ export class World {
     // ---- main route through serpentine waypoints
     const rot = b.coast ? ca + Math.PI / 2 + rng.range(-0.25, 0.25) : rng.range(0, Math.PI * 2);
     const cr = Math.cos(rot), sr = Math.sin(rot);
-    const nW = rng.int(6, 8);
+    const nW = this.hard ? rng.int(8, 10) : rng.int(6, 8);
     const pts: { x: number; z: number }[] = [];
     let sign = rng.chance(0.5) ? 1 : -1;
-    const ext = PLAY_HALF * 0.72;
+    const ext = PLAY_HALF * (this.hard ? 0.8 : 0.72);
     for (let i = 0; i < nW; i++) {
       const f = i / (nW - 1);
       const u = lerp(-ext, ext, f) + rng.range(-40, 40);
@@ -456,11 +621,11 @@ export class World {
     // lakes are placed beside the route, never on it (the river may cross it: that's a bridge)
     this.placeLakes(rng, nLakes, path);
     const length = (path.length - 1) * SAMPLE_SPACING;
-    if (length < 1500 || length > 3400) { this.validation.push(`length ${length.toFixed(0)}`); return false; }
+    if (this.hard ? (length < 2600 || length > 4800) : (length < 1500 || length > 3400)) { this.validation.push(`length ${length.toFixed(0)}`); return false; }
     // bounds
     for (const p of path) if (Math.abs(p.x) > PLAY_HALF * 0.95 || Math.abs(p.z) > PLAY_HALF * 0.95) { this.validation.push('out of bounds'); return false; }
 
-    const main = this.buildRoad(0, 'main', path, 5.6, b.roadSurface, 0.14, 12);
+    const main = this.buildRoad(0, 'main', path, this.hard ? 4.8 : 5.6, b.roadSurface, this.hard ? 0.17 : 0.14, 12);
     if (!main) return false;
     this.roads.push(main);
     if (!this.checkSelfIntersection(main)) { this.validation.push('self intersection'); return false; }
@@ -548,7 +713,7 @@ export class World {
       const tl = Math.hypot(tx, tz) || 1; tx /= tl; tz /= tl;
       const ya = y[Math.max(0, i - 1)], yb = y[Math.min(n - 1, i + 1)];
       const grade = (yb - ya) / (tl || 1);
-      samples.push({ x: path[i].x, y: y[i], z: path[i].z, tx, tz, s: i * SAMPLE_SPACING, w, surface, bridge: 0, tunnel: false, grade });
+      samples.push({ x: path[i].x, y: y[i], z: path[i].z, tx, tz, s: i * SAMPLE_SPACING, w, surface, bridge: 0, tunnel: false, grade, bank: 0 });
     }
     // bridges & tunnels
     const br = new Float32Array(n), tu = new Uint8Array(n);
@@ -670,7 +835,7 @@ export class World {
     const nearUsed = (i: number, gap: number) => used.some(u => Math.abs(u - i) < gap) || this.checkpoints.some(c => Math.abs(c.sampleIndex - i) < 6);
     // ramps: need straight landing zone of ~70m, not uphill steeply
     let ramps = 0;
-    const target = rng.int(2, 4);
+    const target = this.hard ? rng.int(4, 6) : rng.int(2, 4);
     for (let tries = 0; tries < 300 && ramps < target; tries++) {
       const i = rng.int(25, s.length - 40);
       if (nearUsed(i, 30)) continue;

@@ -36,27 +36,26 @@
           <div class="daily-stat"><span>⏱ Your best</span><b id="dailyPB">—</b></div>
         </div>
       </div>
-      <button class="btn primary big" data-act="play-daily">▶ Daily Challenge</button>
+      <button class="btn primary big" data-act="play-daily">▶ Daily Challenge <span id="dailyMedal"></span></button>
       <div class="btn-row">
+        <button class="btn accent" data-act="play-weekly">🏔 Weekly Challenge</button>
+        <button class="btn accent" data-act="play-drift">💨 Drift Mode</button>
+      </div>
+      <div class="menu-grid">
         <button class="btn" data-act="practice">Practice</button>
         <button class="btn" data-act="random">Random Map</button>
-      </div>
-      <div class="btn-row">
         <button class="btn" data-act="open-multi">Multiplayer</button>
         <button class="btn" data-act="open-past">Past Days</button>
-      </div>
-      <div class="btn-row">
         <button class="btn" data-act="open-board">Leaderboards</button>
         <button class="btn" data-act="open-garage">Garage</button>
-      </div>
-      <div class="btn-row">
-        <button class="btn" data-act="open-builder">🛠 Track Builder</button>
+        <button class="btn" data-act="open-builder">🛠 Builder</button>
+        <button class="btn" data-act="open-hub">🌍 Community</button>
         <button class="btn" data-act="open-tracks">My Tracks</button>
-      </div>
-      <div class="btn-row">
         <button class="btn" data-act="open-seed">Custom Seed</button>
+        <button class="btn" data-act="play-tutorial">🎓 Tutorial</button>
         <button class="btn" data-act="open-settings">Settings</button>
       </div>
+      <div class="level-line"><b id="profileLevel">Lv 1</b><div class="xp-bar"><div id="xpFill"></div></div><span id="xpText">0 XP</span></div>
       <div class="profile-line">Driving as <b id="profileName">—</b> · <span id="netStatus">checking server…</span></div>
     </div>
     <div class="keys-hint">
@@ -79,11 +78,11 @@
     <div class="panel garage-panel">
       <div class="modal-head"><h2>Garage</h2><button class="icon-btn" data-act="close-garage">✕</button></div>
       <div class="tabs" id="garageTabs">
-        <button data-gtab="body" class="on">Body</button><button data-gtab="paint">Paint</button><button data-gtab="wheels">Wheels</button>
-        <button data-gtab="trail">Trail</button><button data-gtab="accessory">Extras</button><button data-gtab="achievements">Awards</button>
+        <button data-gtab="class">Class</button><button data-gtab="body" class="on">Body</button><button data-gtab="paint">Paint</button><button data-gtab="wheels">Wheels</button>
+        <button data-gtab="livery">Livery</button><button data-gtab="trail">Trail</button><button data-gtab="accessory">Extras</button><button data-gtab="achievements">Awards</button>
       </div>
       <div id="garageBody" class="garage-body"></div>
-      <div class="note">Cosmetics never change handling — every car drives identically.</div>
+      <div class="note" id="garageNote">Cosmetics never change handling. Car classes drive differently and race on their own leaderboards.</div>
     </div>
   </div>
 
@@ -95,6 +94,9 @@
       <button class="icon-btn hud-pause" data-act="pause">❚❚</button>
     </div>
     <div class="hud-ghost" id="hudGhost"></div>
+    <div class="hud-drift hidden" id="hudDrift"><div class="hud-label">DRIFT SCORE</div><b id="driftScore">0</b><div id="driftChain"></div></div>
+    <div class="hud-hint hidden" id="hudHint"></div>
+    <div id="chatLog" class="chat-log hidden"></div>
     <div class="hud-delta" id="hudDelta"></div>
     <div class="hud-center" id="hudCenter"></div>
     <div class="hud-bl">
@@ -102,6 +104,7 @@
         <div class="hud-label">CHECKPOINT</div>
         <div class="cp-row"><div class="cp-pips" id="cpPips"></div><b id="cpCount">0/0</b></div>
         <div class="hud-label">NEXT</div><b id="cpDist">— m</b>
+        <div class="hud-label" style="margin-top:6px">COINS</div><b id="hudCoins">0/0</b>
       </div>
     </div>
     <div class="hud-br">
@@ -130,6 +133,8 @@
       <div class="lobby-head"><b>Room <span id="lobbyCode">-----</span></b><span id="lobbyType" class="pill">public</span></div>
       <div id="lobbyPlayers" class="lobby-players"></div>
       <div class="lobby-msg" id="lobbyMsg">Warm up while you wait — drive anywhere!</div>
+      <div class="chat-row"><input type="text" id="chatIn" maxlength="80" placeholder="Say something…" /><button class="btn small" id="chatSend">Send</button></div>
+      <div class="emotes"><button data-emote="👍">👍</button><button data-emote="😂">😂</button><button data-emote="🔥">🔥</button><button data-emote="😮">😮</button><button data-emote="👋">👋</button><button data-emote="🏁">🏁</button></div>
       <div class="btn-row">
         <button class="btn" data-act="copy-invite">Copy invite link</button>
         <button class="btn primary" data-act="mp-start" id="mpStartBtn">Start race</button>
@@ -146,6 +151,7 @@
       <button class="btn" data-act="restart">Restart run</button>
       <button class="btn" data-act="recover">Recover car</button>
       <button class="btn" data-act="toggle-ghost">Toggle ghost</button>
+      <button class="btn" data-act="photo">📷 Photo mode</button>
       <button class="btn hidden" data-act="edit-track" data-trackonly>Edit this track</button>
       <button class="btn" data-act="open-settings">Settings</button>
       <button class="btn ghost-btn" data-act="quit">Quit to menu</button>
@@ -164,10 +170,14 @@
         <div><span>World record</span><b id="resWR">—</b></div>
         <div><span>Gap to record</span><b id="resGap">—</b></div>
       </div>
+      <div id="resMedal" class="res-medal"></div>
+      <div id="resXp" class="res-xp"></div>
+      <div id="resRate" class="res-rate hidden"></div>
       <div id="resMulti" class="res-multi hidden"></div>
       <button class="btn primary big" data-act="retry">↻ Retry</button>
       <div class="btn-row">
         <button class="btn" data-act="replay">Watch replay</button>
+        <button class="btn" data-act="duel">⚔ Challenge</button>
         <button class="btn" data-act="open-board">Leaderboard</button>
       </div>
       <button class="btn hidden" data-act="edit-track" data-trackonly>Edit this track</button>
@@ -186,6 +196,15 @@
     </div>
   </div>
 
+  <!-- photo mode -->
+  <div id="photoBar" class="hidden">
+    <div class="panel replay-panel">
+      <b>📷 PHOTO</b><span class="muted photo-help">drag to orbit · wheel zoom · WASD / Q E move</span>
+      <button class="btn small" id="photoFilter">Filter</button><button class="btn small" id="photoHud">Hide UI</button>
+      <button class="btn small primary" id="photoSave">Save PNG</button><button class="btn small" id="photoExit">Done</button>
+    </div>
+  </div>
+
   <!-- track builder -->
   <div id="editor" class="hidden">
     <div class="panel editor-panel">
@@ -198,12 +217,21 @@
           <option value="sand">Sand</option><option value="mud">Mud</option><option value="ice">Ice</option>
         </select></div>
       </div>
+      <div class="ed-row">
+        <div class="field">Weather<select id="edWeather"><option value="clear">Clear</option><option value="sunset">Sunset</option><option value="night">Night</option><option value="rain">Rain</option><option value="fog">Fog</option><option value="snow">Snow</option></select></div>
+        <label class="check"><input type="checkbox" id="edBank" /> Banked corners</label>
+      </div>
       <div class="field">Terrain seed<div class="ed-row"><input type="text" id="edTerrain" maxlength="24" /><button class="btn small" id="edDice" title="Random terrain">🎲</button></div></div>
       <div class="label">Tools <span class="muted">(keys 1–4)</span></div>
       <div class="tabs ed-tools">
         <button data-etool="add" class="on">Road</button><button data-etool="delete">Erase</button>
         <button data-etool="ramp">Ramp</button><button data-etool="pad">Boost</button>
+        <button data-etool="prop">Scenery</button><button data-etool="branch">Split</button>
       </div>
+      <div class="field hidden" id="edPropRow">Scenery to place<select id="edProp">
+        <option value="cone">Traffic cone</option><option value="barrel">Barrel</option><option value="wall">Wall</option><option value="house">House</option>
+        <option value="tree">Tree</option><option value="rock">Big rock</option><option value="boulder">Rolling boulder (moves across the road)</option>
+      </select></div>
       <div class="note left" id="edHint"></div>
       <div id="edStats" class="ed-stats"></div>
       <div id="edProblems"></div>
@@ -211,7 +239,7 @@
         <button class="btn small" id="edUndo">↶ Undo</button><button class="btn small" id="edClear">Clear</button><button class="btn small" id="edPreview">Preview road</button>
       </div>
       <button class="btn primary big" id="edDrive">▶ Test drive</button>
-      <div class="btn-row"><button class="btn" id="edSave">💾 Save</button><button class="btn" id="edShare">🔗 Share link</button></div>
+      <div class="btn-row"><button class="btn" id="edSave">💾 Save</button><button class="btn" id="edShare">🔗 Share</button><button class="btn" id="edPublish">🌍 Publish</button></div>
       <div class="note left">Drag empty ground or WASD to pan · wheel to zoom · Q/E rotate · Ctrl+Z undo</div>
     </div>
   </div>

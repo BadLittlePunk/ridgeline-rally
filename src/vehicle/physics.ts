@@ -21,8 +21,8 @@ export const EMPTY_INPUT: CarInput = { throttle: 0, brake: 0, steer: 0, handbrak
 export const TUNING = {
   mass: 1050,
   gravity: 9.81 * 1.35,
-  springK: 42000,
-  damperC: 4200,
+  springK: 36000,
+  damperC: 3800,
   restLength: 0.42,
   maxAccel: 7.5,           // m/s^2 at standstill (0-100 km/h in ~5 s)
   topSpeed: 33,            // m/s (~119 km/h)
@@ -47,6 +47,15 @@ export const TUNING = {
   comDrop: 0.32,           // tyre force application lifted toward CoM (anti-roll)
 };
 
+export type CarClass = 'rally' | 'muscle' | 'buggy';
+export type Tuning = typeof TUNING & { offroadGrip?: number };
+/** Car classes change handling; each class races on its own leaderboard so it stays fair. */
+export const CAR_CLASSES: Record<CarClass, { name: string; desc: string; tune: Partial<Tuning> }> = {
+  rally: { name: 'Rally', desc: 'Balanced and nimble. The all-rounder.', tune: {} },
+  muscle: { name: 'Muscle', desc: 'Heavy and fast, loves to go sideways.', tune: { mass: 1250, maxAccel: 8.8, topSpeed: 37, boostTop: 45, latAccel: 11, sideGrip: 3.6, driftSideGrip: 0.85, driftYaw: 2.0, yawResponse: 5.2, brakeDecel: 16 } },
+  buggy: { name: 'Buggy', desc: 'Bouncy long-travel suspension, grips off-road, big air control.', tune: { maxAccel: 8, topSpeed: 30, boostTop: 38, latAccel: 12, sideGrip: 5.2, springK: 26000, damperC: 2600, restLength: 0.55, airTorque: 4.6, jumpVel: 7.2, offroadGrip: 0.85 } },
+};
+
 const _v = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3(), _v4 = new THREE.Vector3();
 const _q = new THREE.Quaternion(), _m3 = new THREE.Matrix3(), _m4 = new THREE.Matrix4();
 const UP = new THREE.Vector3(0, 1, 0);
@@ -64,7 +73,7 @@ export interface WheelState {
   load: number;
 }
 
-export interface CarEvents { landing: number; impact: number; padHit: boolean; checkpointWall: boolean; }
+export interface CarEvents { landing: number; impact: number; padHit: boolean; checkpointWall: boolean; splash: boolean; }
 
 export class VehiclePhysics {
   pos = new THREE.Vector3();
@@ -88,7 +97,11 @@ export class VehiclePhysics {
   private prevVF = 0;
   upsideTimer = 0;
   waterTimer = 0;
-  events: CarEvents = { landing: 0, impact: 0, padHit: false, checkpointWall: false };
+  events: CarEvents = { landing: 0, impact: 0, padHit: false, checkpointWall: false, splash: false };
+  T: Tuning = { ...TUNING };
+  carClass: CarClass = 'rally';
+  gear = 1;
+  private shiftTimer = 0;
   stats = { driftDistance: 0, maxAir: 0, boosts: 0 };
   private invInertiaBody = new THREE.Vector3();
   private padsUsed = new Set<number>();
@@ -96,10 +109,22 @@ export class VehiclePhysics {
   private wasAirborne = false;
   needsRecover = false;
 
-  constructor(public world: World, public colliders: Colliders) {
-    const m = TUNING.mass, w = 1.7, h = 1.25, l = 3.9;
+  private computeInertia() {
+    const m = this.T.mass, w = 1.7, h = 1.25, l = 3.9;
     const k = 1.6; // arcade: extra inertia for stability
     this.invInertiaBody.set(1 / (k * m / 12 * (h * h + l * l)), 1 / (k * 0.9 * m / 12 * (w * w + l * l)), 1 / (k * m / 12 * (w * w + h * h)));
+  }
+
+  setClass(c: CarClass) {
+    this.carClass = c;
+    this.T = { ...TUNING, ...CAR_CLASSES[c].tune };
+    this.computeInertia();
+  }
+
+  constructor(public world: World, public colliders: Colliders, carClass: CarClass = 'rally') {
+    this.T = { ...TUNING, ...CAR_CLASSES[carClass].tune };
+    this.carClass = carClass;
+    this.computeInertia();
     for (let i = 0; i < 4; i++) {
       this.wheels.push({ grounded: false, compression: 0, prevCompression: 0, contact: new THREE.Vector3(), normal: new THREE.Vector3(0, 1, 0), surface: 'asphalt', slip: 0, spin: 0, steer: 0, load: 0 });
     }
@@ -127,7 +152,7 @@ export class VehiclePhysics {
   forwardSpeed() { return this.vel.dot(this.forward(_v4)); }
 
   private applyImpulseAt(point: THREE.Vector3, impulse: THREE.Vector3) {
-    this.vel.addScaledVector(impulse, 1 / TUNING.mass);
+    this.vel.addScaledVector(impulse, 1 / this.T.mass);
     const r = _v3.subVectors(point, this.pos);
     const torque = _v2.crossVectors(r, impulse);
     this.angVel.add(this.applyInvInertia(torque));
@@ -147,12 +172,12 @@ export class VehiclePhysics {
     const r = _v.subVectors(point, this.pos);
     const rn = _v2.crossVectors(r, n);
     const irn = this.applyInvInertia(rn.clone());
-    return 1 / TUNING.mass + irn.dot(_v2.crossVectors(r, n));
+    return 1 / this.T.mass + irn.dot(_v2.crossVectors(r, n));
   }
 
   step(input: CarInput, dt: number) {
-    const T = TUNING, w = this.world;
-    this.events.landing = 0; this.events.impact = 0; this.events.padHit = false;
+    const T = this.T, w = this.world;
+    this.events.landing = 0; this.events.impact = 0; this.events.padHit = false; this.events.splash = false;
     const fwd = this.forward(new THREE.Vector3());
     const up = this.up(new THREE.Vector3());
     const right = this.right(new THREE.Vector3());
@@ -177,6 +202,13 @@ export class VehiclePhysics {
     if (input.boost && this.boost > 0.01) { this.boosting = true; this.boost = Math.max(0, this.boost - dt * 0.4); }
 
     const reversing = input.brake > 0.1 && vF < 1.5 && input.throttle < 0.1;
+    // 5-speed gearbox: a brief power dip on each upshift
+    const frac = Math.max(0, vF) / T.topSpeed;
+    const newGear = frac < 0.27 ? 1 : frac < 0.48 ? 2 : frac < 0.69 ? 3 : frac < 0.88 ? 4 : 5;
+    if (newGear > this.gear && input.throttle > 0) this.shiftTimer = 0.16;
+    this.gear = newGear;
+    this.shiftTimer = Math.max(0, this.shiftTimer - dt);
+    const shiftCut = this.shiftTimer > 0 ? 0.3 : 1;
     const top = this.boosting ? T.boostTop : T.topSpeed;
 
     for (let i = 0; i < 4; i++) {
@@ -213,7 +245,11 @@ export class VehiclePhysics {
       grounded++;
       surfCount[gh.surface] = (surfCount[gh.surface] ?? 0) + 1;
       const sp = SURFACES[gh.surface];
-      surfGrip += sp.grip; surfDrag += sp.drag;
+      const wg = this.world.weatherGrip;
+      let gripHere = sp.grip * (gh.surface === 'asphalt' ? wg : (1 + wg) / 2);
+      if (T.offroadGrip && gh.surface !== 'asphalt' && gh.surface !== 'ice') gripHere = Math.max(gripHere, T.offroadGrip);
+      surfGrip += gripHere; surfDrag += sp.drag;
+      if (gh.water || (mount.y - up.y * dist) < this.world.biome.waterLevel + 0.15) this.events.splash = true;
       const n = wh.normal.set(gh.nx, gh.ny, gh.nz);
       const contact = wh.contact.set(mount.x - up.x * dist, mount.y - up.y * dist, mount.z - up.z * dist);
 
@@ -250,7 +286,7 @@ export class VehiclePhysics {
       const driveShare = rear ? 0.3 : 0.2; // AWD with rear bias (sums to 1 over 4 wheels)
       if (input.throttle > 0) {
         const vf = Math.max(0, vF);
-        let a = T.maxAccel * Math.max(0, 1 - Math.pow(vf / top, 2.1)) * input.throttle;
+        let a = T.maxAccel * Math.max(0, 1 - Math.pow(vf / top, 2.1)) * input.throttle * shiftCut;
         if (vF < -1) a += T.brakeDecel * 0.5; // throttle while rolling backwards brakes first
         longF += a * T.mass * driveShare;
       }
@@ -437,7 +473,7 @@ export class VehiclePhysics {
         // friction
         const vt = vp.clone().addScaledVector(n, -vn);
         const vtl = vt.length();
-        if (vtl > 0.01) imp.addScaledVector(vt, -Math.min(j * 0.35, vtl * TUNING.mass * 0.2) / vtl);
+        if (vtl > 0.01) imp.addScaledVector(vt, -Math.min(j * 0.35, vtl * this.T.mass * 0.2) / vtl);
         this.applyImpulseAt(point, imp);
         if (-vn > 4) this.events.impact = Math.max(this.events.impact, Math.min(1, -vn / 15));
       }
@@ -455,13 +491,13 @@ export class VehiclePhysics {
         if (this.pos.y > c.top || this.pos.y + 1.2 < c.bottom) continue;
         const dx = cx - c.x, dz = cz - c.z;
         const d = Math.hypot(dx, dz);
-        const minD = cr + c.r;
+        const minD = cr + (c.hit ?? c.r);
         if (d >= minD || d < 1e-4) continue;
         const nx = dx / d, nz = dz / d;
         const pen = minD - d;
         this.pos.x += nx * pen; this.pos.z += nz * pen;
         const n = new THREE.Vector3(nx, 0, nz);
-        const point = new THREE.Vector3(c.x + nx * c.r, this.pos.y + 0.4, c.z + nz * c.r);
+        const point = new THREE.Vector3(c.x + nx * (c.hit ?? c.r), this.pos.y + 0.4, c.z + nz * (c.hit ?? c.r));
         const r = new THREE.Vector3().subVectors(point, this.pos);
         const vp = new THREE.Vector3().crossVectors(this.angVel, r).add(this.vel);
         const vn = vp.dot(n);
@@ -477,7 +513,7 @@ export class VehiclePhysics {
 
   private collideRoadWalls() {
     // bridge railings and tunnel walls keep you on the road
-    const nr = this.world.nearestRoad(this.pos.x, this.pos.z, 20);
+    const nr = this.world.nearestRoad(this.pos.x, this.pos.z, 20, undefined, this.pos.y);
     if (!nr.found) return;
     if (!(nr.tunnel || nr.bridge > 0.55)) return;
     if (Math.abs(this.pos.y - nr.y) > 3.5) return;

@@ -12,11 +12,14 @@ import { Input } from './input';
 import { GameAudio } from './audio';
 import { Particles, SkidMarks } from './effects';
 import { Recorder, GhostCar, RunData, samplePose } from './ghost';
-import { store, checkAchievements, Achievement } from './storage';
-import { net, Multiplayer, RoomInfo } from './net';
+import { store, checkAchievements, Achievement, addXp } from './storage';
+import { DriftScorer, medalFor, TUTORIAL_TIPS } from './features';
+import { levelOf } from './features';
+import { net, hub, Multiplayer, RoomInfo } from './net';
 import { nameTagTexture } from '../world/textures';
+import { encodeTrack } from '../editor/tracks';
 
-export type Mode = 'daily' | 'past' | 'practice' | 'random' | 'custom' | 'multi' | 'track';
+export type Mode = 'daily' | 'past' | 'practice' | 'random' | 'custom' | 'multi' | 'track' | 'drift' | 'weekly' | 'tutorial';
 export type State = 'loading' | 'menu' | 'garage' | 'ready' | 'countdown' | 'racing' | 'finished' | 'replay' | 'lobby' | 'editor';
 
 export const EPOCH = Date.UTC(2026, 10, 1); // daily #1 = 2026-11-01
@@ -67,11 +70,20 @@ class RemoteCar {
 export interface UIHooks {
   state(s: State): void;
   loading(text: string, pct: number): void;
-  finished(info: { time: number; pb: number | null; newPB: boolean; rank: number | null; total: number; wr: number | null; submitted: boolean }): void;
+  finished(info: FinishInfo): void;
   toast(title: string, sub?: string): void;
   delta(ms: number | null): void;
   room(r: RoomInfo | null): void;
   mpFinish(name: string, time: number): void;
+  hint(text: string | null): void;
+  driftEvent(e: { kind: 'bank' | 'lost' | 'combo'; value: number }): void;
+  chat(name: string, text: string, emote?: boolean): void;
+}
+
+export interface FinishInfo {
+  time: number; pb: number | null; newPB: boolean; rank: number | null; total: number; wr: number | null; submitted: boolean;
+  medal: number; medals: { author: number; gold: number; silver: number; bronze: number }; xp: number; levelUp: number;
+  drift: { score: number; rank: number | null; total: number; best: number | null; pb: number } | null;
 }
 
 export class Game {
@@ -99,7 +111,19 @@ export class Game {
   ghost: GhostCar | null = null;
   ghostRun: RunData | null = null;
   ghostVisible = store.settings.showGhost;
-  customGhost: { seed: string; id: string } | null = null;
+  customGhost: { seed: string; id: string; ghostSeed?: string } | null = null;
+  drift = new DriftScorer();
+  /** coins collected on this map (permanent, by map seed) */
+  coinsGot = new Set<number>();
+  hubTrackId: string | null = null;
+  photoHooks: { active: boolean; update(dt: number): void } | null = null;
+  private headlight = new THREE.SpotLight(0xfff2cc, 0, 95, 0.55, 0.6, 1.2);
+  private frameImpact = 0;
+  /** leaderboard / records key: drift runs and each car class race on separate boards */
+  get recSeed() {
+    const base = this.mode === 'drift' ? 'drift:' + this.seed : this.seed;
+    return store.profile.carClass === 'rally' ? base : base + ':' + store.profile.carClass;
+  }
   /** the custom track being driven (mode 'track') */
   currentTrack: TrackDef | null = null;
   /** track builder hooks, set by the editor */
@@ -135,6 +159,7 @@ export class Game {
     window.addEventListener('resize', () => this.resize());
     this.resize();
     this.particles = new Particles(this.scene);
+    this.scene.add(this.headlight, this.headlight.target);
     this.skids = new SkidMarks(this.scene);
     this.input.on('recover', () => this.recover());
     this.input.on('restart', () => { if (this.mode !== 'multi' || this.mp.room?.state !== 'racing') this.restart(); });
@@ -166,7 +191,7 @@ export class Game {
     this.ui.loading('Raising mountains…', 10);
     await new Promise(r => setTimeout(r, 30));
     this.disposeWorld();
-    const world = new World({ seed, track });
+    const world = new World({ seed, track, hard: mode === 'weekly', weather: store.settings.weather === 'clear' ? 'clear' : undefined });
     this.ui.loading(`Growing ${world.biome.name.toLowerCase()}…`, 45);
     await new Promise(r => setTimeout(r, 20));
     const view = new WorldView(world, store.settings.quality);
@@ -177,9 +202,12 @@ export class Game {
     this.currentTrack = track ?? null;
     if (this.car) this.car.root.visible = true;
     this.scene.add(view.group);
-    this.scene.fog = new THREE.Fog(world.biome.fog, 260, 3000);
-    this.scene.background = new THREE.Color(world.biome.fog);
-    this.phys = new VehiclePhysics(world, view.colliders);
+    this.scene.fog = new THREE.Fog(view.pal.fog, view.pal.fogNear, view.pal.fogFar);
+    this.scene.background = new THREE.Color(view.pal.fog);
+    this.phys = new VehiclePhysics(world, view.colliders, store.profile.carClass);
+    this.audio.setClass(store.profile.carClass);
+    this.coinsGot = new Set(store.profile.coins[seed] ?? []);
+    view.coinMeshes.forEach((m, i) => (m.visible = !this.coinsGot.has(i)));
     this.chase = new ChaseCamera(this.camera, world);
     this.chase.baseFov = store.settings.fov;
     this.rebuildCar();
@@ -233,17 +261,17 @@ export class Game {
     const s = store.settings;
     let run: RunData | null = null;
     let label = '';
-    if (this.mode === 'multi') return;
+    if (this.mode === 'multi' || this.mode === 'drift') return;
     if (this.customGhost && this.customGhost.seed === this.seed) {
-      run = await net.ghost(this.seed, this.customGhost.id);
+      run = await net.ghost(this.customGhost.ghostSeed ?? this.recSeed, this.customGhost.id);
       label = run ? run.name : '';
     } else if (s.ghostTarget === 'pb') {
-      run = store.ghost(this.seed); label = 'Personal best';
+      run = store.ghost(this.recSeed); label = 'Personal best';
     } else if (s.ghostTarget === 'wr') {
-      const b = await net.leaderboard(this.seed);
+      const b = await net.leaderboard(this.recSeed);
       const top = b.entries[0];
-      if (top) { run = await net.ghost(this.seed, top.id); label = 'Record · ' + top.name; }
-      if (!run) { run = store.ghost(this.seed); label = 'Personal best'; }
+      if (top) { run = await net.ghost(this.recSeed, top.id); label = 'Record · ' + top.name; }
+      if (!run) { run = store.ghost(this.recSeed); label = 'Personal best'; }
     }
     if (run && run.frames?.length) {
       this.ghostRun = run;
@@ -279,6 +307,8 @@ export class Game {
     this.usedShortcut = false; this.impactCount = 0;
     this.phys.stats = { driftDistance: 0, maxAir: 0, boosts: 0 };
     this.phys.boost = 0.5;
+    this.drift.reset();
+    this.ui?.hint(this.mode === 'tutorial' ? TUTORIAL_TIPS[0] : null);
     this.view?.setGateState(0);
     this.chase?.snap();
     this.skids.clear(); this.particles.clear();
@@ -323,6 +353,7 @@ export class Game {
 
   private beginRace() {
     this.setState('racing');
+    if (this.mode === 'track' && this.hubTrackId) hub.played(this.hubTrackId);
     store.profile.stats.races++;
     store.saveProfile();
   }
@@ -334,10 +365,11 @@ export class Game {
     // ghost split delta
     let delta: number | null = null;
     if (this.ghostRun && this.ghostRun.splits[this.cpIndex] != null) delta = this.raceTime - this.ghostRun.splits[this.cpIndex];
-    else { const rec = store.record(this.seed); if (rec && rec.splits[this.cpIndex] != null) delta = this.raceTime - rec.splits[this.cpIndex]; }
+    else { const rec = store.record(this.recSeed); if (rec && rec.splits[this.cpIndex] != null) delta = this.raceTime - rec.splits[this.cpIndex]; }
     this.ui.delta(delta);
     this.cpIndex++;
     this.view!.setGateState(this.cpIndex);
+    if (this.mode === 'tutorial') this.ui.hint(TUTORIAL_TIPS[Math.min(this.cpIndex, TUTORIAL_TIPS.length - 1)]);
     this.prevA = -1;
     if (last) this.finish();
     else this.audio.checkpoint();
@@ -345,15 +377,19 @@ export class Game {
 
   private async finish() {
     const time = Math.round(this.raceTime);
+    const key = this.recSeed;
     this.audio.finish();
     this.recorder.push(this.raceTime / 1000, this.phys.pos, this.phys.quat, this.phys.steer, 0, true);
-    const run: RunData = { seed: this.seed, time, frames: this.recorder.frames.slice(), splits: this.splits.slice(), look: { ...store.profile.look }, name: store.profile.name, date: new Date().toISOString() };
+    const run: RunData = { seed: key, time, frames: this.recorder.frames.slice(), splits: this.splits.slice(), look: { ...store.profile.look }, name: store.profile.name, date: new Date().toISOString() };
     this.lastRun = run;
     this.setState('finished');
+    this.ui.hint(null);
     // stats & achievements
-    const st = store.profile.stats;
+    const p = store.profile, st = p.stats;
     st.finishes++;
     if (this.mode === 'daily' || this.mode === 'past') { if (!st.dailies.includes(this.seed)) st.dailies.push(this.seed); }
+    if (this.mode === 'weekly' && !p.weeklies.includes(this.seed)) p.weeklies.push(this.seed);
+    if (this.mode === 'tutorial') p.tutorialDone = true;
     if (!st.biomes.includes(this.world!.biome.id)) st.biomes.push(this.world!.biome.id);
     st.driftDistance += this.phys.stats.driftDistance;
     st.maxAir = Math.max(st.maxAir, this.phys.stats.maxAir);
@@ -362,22 +398,58 @@ export class Game {
     st.crashes += this.impactCount;
     if (this.ghostRun && time < this.ghostRun.time) st.ghostsBeaten++;
     if (this.mode === 'multi') { st.multiFinishes++; this.mp.finish(time); }
-    store.saveProfile();
-    for (const a of checkAchievements()) this.ui.toast('🏅 ' + a.name, a.desc + ' — new garage item unlocked!');
 
-    const rec = store.record(this.seed);
+    // medals
+    const medals = this.world!.medalTimes();
+    const medal = this.mode === 'drift' || this.mode === 'multi' ? 0 : medalFor(time, medals);
+    if (medal > (p.medals[key] ?? 0)) p.medals[key] = medal;
+
+    // drift score
+    let drift: FinishInfo['drift'] = null;
+    if (this.mode === 'drift') {
+      this.drift.bank();
+      const score = this.drift.score;
+      p.bestDrift = Math.max(p.bestDrift, score);
+      const prevBest = store.record(key)?.best ?? 0;
+      if (score > prevBest) store.setRecord(key, { best: score, splits: [], date: run.date! });
+      const res = await hub.submitScore(key, score);
+      drift = { score, rank: res.rank, total: res.total, best: res.best, pb: Math.max(prevBest, score) };
+    }
+
+    // XP
+    let xp = 100 + medal * 40;
+    if (this.mode === 'daily' || this.mode === 'past') xp += 150;
+    if (this.mode === 'weekly') xp += 300;
+    if (this.mode === 'tutorial') xp += 200;
+    if (drift) xp += Math.min(600, drift.score / 80);
+    store.saveProfile();
+    const levelUp = addXp(xp);
+    for (const a of checkAchievements()) this.ui.toast('🏅 ' + a.name, a.desc + ' — new garage item unlocked!');
+    if (levelUp > 0) this.ui.toast(`⭐ Level ${levelOf(p.xp)}!`, 'New cosmetics may be unlocked in the Garage');
+
+    if (drift) { this.ui.finished({ time, pb: null, newPB: drift.score >= drift.pb, rank: drift.rank, total: drift.total, wr: null, submitted: true, medal, medals, xp, levelUp, drift }); return; }
+
+    const rec = store.record(key);
     const newPB = !rec || time < rec.best;
     if (newPB) {
-      store.setRecord(this.seed, { best: time, splits: run.splits, date: run.date! });
-      store.setGhost(this.seed, run);
+      store.setRecord(key, { best: time, splits: run.splits, date: run.date! });
+      store.setGhost(key, run);
     }
     const pb = newPB ? time : rec!.best;
     let rank: number | null = null, total = 0, wr: number | null = null, submitted = false;
-    if (this.mode !== 'practice') {
-      const res = await net.submit(newPB ? run : { ...run, time: pb, frames: store.ghost(this.seed)?.frames ?? run.frames, splits: rec?.splits ?? run.splits });
+    if (this.mode !== 'practice' && this.mode !== 'tutorial') {
+      const res = await net.submit(newPB ? run : { ...run, time: pb, frames: store.ghost(key)?.frames ?? run.frames, splits: rec?.splits ?? run.splits });
       rank = res.rank; total = res.total; wr = res.wr; submitted = true;
     }
-    this.ui.finished({ time, pb, newPB, rank, total, wr, submitted });
+    this.ui.finished({ time, pb, newPB, rank, total, wr, submitted, medal, medals, xp, levelUp, drift: null });
+  }
+
+  /** Link that loads this map with my ghost to beat. */
+  duelLink(): string {
+    const q = new URLSearchParams({ duel: this.recSeed, id: store.profile.id, map: this.seed, mode: this.mode });
+    let link = `${location.origin}${location.pathname}?${q}`;
+    if (this.currentTrack) link += '&track=' + encodeTrack(this.currentTrack);
+    return link;
   }
 
   // ------------------------------------------------------------------ replay
@@ -434,6 +506,8 @@ export class Game {
     this.mp.on('left', (m: { id: string }) => { const rc = this.remotes.get(m.id); if (rc) { rc.dispose(this.scene); this.remotes.delete(m.id); } });
     this.mp.on('finish', (m: { name: string; time: number }) => this.ui.mpFinish(m.name, m.time));
     this.mp.on('error', (m: { message: string }) => this.ui.toast('Multiplayer', m.message));
+    this.mp.on('chat', (m: { name: string; text: string }) => this.ui.chat(m.name, m.text));
+    this.mp.on('emote', (m: { name: string; e: string }) => { this.ui.chat(m.name, m.e, true); this.audio.emote(); });
     this.mp.on('disconnect', () => { if (this.mode === 'multi') { this.ui.toast('Disconnected from server'); this.ui.room(null); } this.clearRemotes(); });
   }
   clearRemotes() { for (const rc of this.remotes.values()) rc.dispose(this.scene); this.remotes.clear(); }
@@ -461,6 +535,7 @@ export class Game {
     if (!fallback) this.adaptResolution(dt);
     this.time += dt;
     if (!this.world || !this.view || !this.car) { this.renderer.render(this.scene, this.camera); return; }
+    if (this.paused && this.photoHooks?.active) { this.photoHooks.update(dt); this.view.update(dt, this.time, this.car.root.position); this.renderer.render(this.scene, this.camera); this.audio.update(0, 0, 0, 0, false, false, false); return; }
     if (this.paused) { this.renderer.render(this.scene, this.camera); this.audio.update(0, 0, 0, 0, false, false, false); return; }
     if (this.state === 'editor' && this.editorHooks) {
       this.editorHooks.update(dt);
@@ -492,16 +567,30 @@ export class Game {
         if (this.state === 'racing') {
           this.raceTime += PHYS_DT * 1000;
           this.recorder.push(this.raceTime / 1000, this.phys.pos, this.phys.quat, this.phys.steer, PHYS_DT);
+          if (this.mode === 'drift') {
+            this.drift.update(PHYS_DT, this.phys, this.phys.events.impact);
+            if (this.drift.lastEvent) this.ui.driftEvent(this.drift.lastEvent);
+          }
           this.checkCheckpoint();
           if (this.state !== 'racing') break;
         }
         this.handleEvents();
       }
       if (this.phys.needsRecover) this.recover();
+      this.checkCoins();
       if (this.state === 'racing' && this.mode !== 'multi') {
         const nr = this.world.nearestRoad(this.phys.pos.x, this.phys.pos.z, 10);
         if (nr.found && nr.road > 0 && nr.dist < nr.w) this.usedShortcut = true;
       }
+    }
+
+    // headlights at night / in fog
+    {
+      const wthr = this.world.weather;
+      const f = this.phys.forward(new THREE.Vector3());
+      this.headlight.position.copy(this.phys.pos).addScaledVector(f, 2.2).add(new THREE.Vector3(0, 0.6, 0));
+      this.headlight.target.position.copy(this.phys.pos).addScaledVector(f, 28);
+      this.headlight.intensity = wthr === 'night' ? 140 : wthr === 'fog' || wthr === 'rain' ? 40 : 0;
     }
 
     // interpolate render pose
@@ -550,6 +639,23 @@ export class Game {
     this.renderer.render(this.scene, this.camera);
   }
 
+  private checkCoins() {
+    const v = this.view!, w = this.world!;
+    for (let i = 0; i < w.coins.length; i++) {
+      if (this.coinsGot.has(i)) continue;
+      const c = w.coins[i];
+      if (Math.hypot(this.phys.pos.x - c.x, this.phys.pos.z - c.z) < 2.8 && Math.abs(this.phys.pos.y - c.y) < 3.2) {
+        this.coinsGot.add(i);
+        v.coinMeshes[i].visible = false;
+        store.profile.coins[this.seed] = [...this.coinsGot];
+        this.audio.coin();
+        addXp(20);
+        this.ui.toast(`🪙 Coin ${this.coinsGot.size}/${w.coins.length}`, this.coinsGot.size === w.coins.length ? 'All coins found on this map!' : '+20 XP');
+        for (const a of checkAchievements()) this.ui.toast('🏅 ' + a.name, a.desc);
+      }
+    }
+  }
+
   private checkCheckpoint() {
     const w = this.world!;
     const c = w.checkpoints[this.cpIndex];
@@ -557,7 +663,7 @@ export class Game {
     const lx = this.phys.pos.x - c.x, lz = this.phys.pos.z - c.z;
     const a = lx * c.dx + lz * c.dz;
     const b = lx * -c.dz + lz * c.dx;
-    const near = Math.abs(b) < c.halfWidth + 4 && Math.abs(this.phys.pos.y - c.y) < 9 && Math.abs(a) < 12;
+    const near = Math.abs(b) < c.halfWidth + 4 && Math.abs(this.phys.pos.y - c.y) < 6 && Math.abs(a) < 12;
     if (near && this.prevA < 0 && a >= 0) this.passCheckpoint();
     this.prevA = near ? a : -1;
   }
@@ -574,7 +680,7 @@ export class Game {
     for (let i = 0; i < 4; i++) {
       const w = this.phys.wheels[i];
       const pv = car.wheels[i];
-      const targetY = WHEEL_POS[i][1] + 0.4 - (TUNING.restLength - w.compression);
+      const targetY = WHEEL_POS[i][1] + 0.4 - (this.phys.T.restLength - w.compression);
       pv.position.y += (targetY - pv.position.y) * Math.min(1, dt * 30);
       pv.rotation.y = w.steer;
       car.spinners[i].rotation.x = w.spin;
@@ -609,6 +715,11 @@ export class Game {
             if (Math.random() < 0.6) this.particles.emit(w.contact.x, w.contact.y + 0.25, w.contact.z, (Math.random() - 0.5) * 1.5, 0.8 + Math.random(), (Math.random() - 0.5) * 1.5, [0.92, 0.92, 0.94], 0.45, 1.3, 3);
           } else this.skids.add(i, null);
         } else this.skids.add(i, null);
+      }
+      // water splashes
+      if (ph.events.splash && speed > 3) {
+        for (let k = 0; k < 4; k++) this.particles.emit(ph.pos.x + (Math.random() - 0.5) * 2, this.world!.biome.waterLevel + 0.2, ph.pos.z + (Math.random() - 0.5) * 2, (Math.random() - 0.5) * 4, 2 + Math.random() * 3, (Math.random() - 0.5) * 4, [0.85, 0.95, 1], 0.3, 0.7, 1.5);
+        if (Math.random() < 0.05) this.audio.splash();
       }
       // boost flame
       if (ph.boosting) {
@@ -664,9 +775,11 @@ export class Game {
       nextDist = Math.hypot(ph.pos.x - c.x, ph.pos.z - c.z);
     }
     return {
-      time: this.raceTime, speed: this.replay ? this.replay.vel : ph?.speed ?? 0, gear: this.audio.gear, boost: ph?.boost ?? 0, surface: ph?.surface ?? 'asphalt',
+      time: this.raceTime, speed: this.replay ? this.replay.vel : ph?.speed ?? 0, gear: ph?.gear ?? 1, boost: ph?.boost ?? 0, surface: ph?.surface ?? 'asphalt',
       cp: this.cpIndex, cpTotal: w?.checkpoints.length ?? 0, nextDist, ghost: ghostInfo, fps: this.fps,
       replayT: this.replay?.t ?? 0,
+      drift: this.mode === 'drift' ? { score: this.drift.score, chain: Math.round(this.drift.chain), combo: this.drift.combo } : null,
+      coins: w ? { got: this.coinsGot.size, total: w.coins.length } : { got: 0, total: 0 },
     };
   }
 

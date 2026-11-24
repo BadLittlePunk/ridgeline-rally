@@ -2,7 +2,8 @@
 // bridges, tunnels, forests, rocks, grass, clouds, gates, ramps and boost pads.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { World, PLAY_HALF, WORLD_HALF, Road, NearestRoad } from './gen';
+import { World, PLAY_HALF, WORLD_HALF, Road, NearestRoad, Weather } from './gen';
+import type { Collider } from './colliders';
 import { Colliders } from './colliders';
 import { RNG, smoothstep, clamp } from './rng';
 import { bannerTexture, checkerTexture, chevronTexture, stripeTexture } from './textures';
@@ -58,9 +59,10 @@ export class WorldView {
   constructor(public world: World, quality: 'low' | 'medium' | 'high' = 'high') {
     this.quality = quality;
     const b = world.biome;
-    this.hemi = new THREE.HemisphereLight(b.ambientSky, b.ambientGround, 1.25);
+    this.pal = this.weatherPalette(world.weather);
+    this.hemi = new THREE.HemisphereLight(this.pal.hemiSky, this.pal.hemiGround, this.pal.hemi);
     this.group.add(this.hemi);
-    this.sun = new THREE.DirectionalLight(b.sun, 2.1);
+    this.sun = new THREE.DirectionalLight(this.pal.sun, this.pal.sunI);
     this.sun.castShadow = quality !== 'low';
     const sm = quality === 'high' ? 2048 : 1024;
     this.sun.shadow.mapSize.set(sm, sm);
@@ -78,6 +80,125 @@ export class WorldView {
     this.buildFeatures();
     this.buildScenery();
     this.buildClouds();
+    this.buildCoins();
+    this.buildProps();
+    this.buildPrecipitation();
+    if (world.weather === 'night' || world.weather === 'rain' || world.weather === 'fog') this.clouds.visible = world.weather !== 'night';
+  }
+
+  // ------------------------------------------------------------------ weather
+  pal!: { skyTop: number; horizon: number; fog: number; fogNear: number; fogFar: number; sun: number; sunI: number; hemiSky: number; hemiGround: number; hemi: number; stars: number; night: boolean };
+  private weatherPalette(w: Weather) {
+    const b = this.world.biome;
+    const base = { skyTop: b.skyTop, horizon: b.skyHorizon, fog: b.fog, fogNear: 260, fogFar: 3000, sun: b.sun, sunI: 2.1, hemiSky: b.ambientSky, hemiGround: b.ambientGround, hemi: 1.25, stars: 0, night: false };
+    switch (w) {
+      case 'sunset': this.sunDir.set(0.85, 0.22, 0.3).normalize(); return { ...base, skyTop: 0x4a6fb5, horizon: 0xffb37a, fog: 0xf0b58e, sun: 0xffa35c, sunI: 1.7, hemiSky: 0xffc9a0, hemiGround: 0x6a5040, hemi: 1.0 };
+      case 'night': this.sunDir.set(-0.4, 0.7, 0.3).normalize(); return { ...base, skyTop: 0x070d24, horizon: 0x1d2a52, fog: 0x18203c, fogNear: 120, fogFar: 1800, sun: 0x9fb4ff, sunI: 0.5, hemiSky: 0x5a6aa8, hemiGround: 0x1c1c2a, hemi: 0.78, stars: 1, night: true };
+      case 'rain': return { ...base, skyTop: 0x75828f, horizon: 0xa9b3bb, fog: 0x98a3ab, fogNear: 90, fogFar: 1300, sun: 0xdde6ee, sunI: 0.9, hemi: 1.05 };
+      case 'fog': return { ...base, fog: 0xd9e2e6, horizon: 0xd9e2e6, fogNear: 25, fogFar: 380, sunI: 1.3 };
+      case 'snow': return { ...base, skyTop: 0xa6b5c6, horizon: 0xe4ecf4, fog: 0xdde6ee, fogNear: 70, fogFar: 900, sunI: 1.2 };
+      default: return base;
+    }
+  }
+
+  private precip: THREE.Object3D | null = null;
+  private precipSpeed = 0;
+  private buildPrecipitation() {
+    const w = this.world.weather;
+    if (w !== 'rain' && w !== 'snow') return;
+    const n = this.quality === 'low' ? 900 : 2200;
+    const pos = new Float32Array(n * (w === 'rain' ? 6 : 3));
+    const rng = new RNG(7);
+    for (let i = 0; i < n; i++) {
+      const x = rng.range(-45, 45), y = rng.range(0, 40), z = rng.range(-45, 45);
+      if (w === 'rain') pos.set([x, y, z, x + 0.05, y - 0.9, z], i * 6); else pos.set([x, y, z], i * 3);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    this.precip = w === 'rain'
+      ? new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0xc8d6e2, transparent: true, opacity: 0.55 }))
+      : new THREE.Points(g, new THREE.PointsMaterial({ color: 0xffffff, size: 0.28, transparent: true, opacity: 0.9 }));
+    this.precip.frustumCulled = false;
+    this.precipSpeed = w === 'rain' ? 26 : 2.2;
+    this.group.add(this.precip);
+  }
+
+  // ------------------------------------------------------------------ coins
+  coinMeshes: THREE.Mesh[] = [];
+  private buildCoins() {
+    const g = new THREE.CylinderGeometry(0.9, 0.9, 0.22, 16);
+    g.rotateX(Math.PI / 2);
+    const m = new THREE.MeshLambertMaterial({ color: 0xffcf3a, emissive: 0x6a4a00 });
+    for (const c of this.world.coins) {
+      const mesh = new THREE.Mesh(g, m);
+      mesh.position.set(c.x, c.y, c.z);
+      mesh.castShadow = true;
+      this.group.add(mesh);
+      this.coinMeshes.push(mesh);
+    }
+  }
+
+  // ------------------------------------------------------------------ props & moving boulders
+  private movers: { mesh: THREE.Mesh; col: Collider; m: World['movers'][number] }[] = [];
+  private buildProps() {
+    const w = this.world;
+    const M = (c: number) => new THREE.MeshLambertMaterial({ color: c, flatShading: true });
+    const add = (mesh: THREE.Object3D, x: number, y: number, z: number, rot: number) => { mesh.position.set(x, y, z); mesh.rotation.y = rot; mesh.traverse(o => { o.castShadow = true; o.receiveShadow = true; }); this.group.add(mesh); };
+    for (const p of w.props) {
+      const grp = new THREE.Group();
+      switch (p.type) {
+        case 'cone': {
+          const c = new THREE.Mesh(new THREE.ConeGeometry(0.35, 0.85, 10), M(0xf27a2a)); c.position.y = 0.42; grp.add(c);
+          const band = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.25, 0.14, 10), M(0xffffff)); band.position.y = 0.5; grp.add(band);
+          this.colliders.add({ x: p.x, z: p.z, r: 0.35, top: p.y + 1, bottom: p.y - 1, kind: 'cone' }); break;
+        }
+        case 'barrel': {
+          const c = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.45, 1.1, 12), M(0xd2453a)); c.position.y = 0.55; grp.add(c);
+          this.colliders.add({ x: p.x, z: p.z, r: 0.5, top: p.y + 1.2, bottom: p.y - 1, kind: 'barrel' }); break;
+        }
+        case 'wall': {
+          const c = new THREE.Mesh(new THREE.BoxGeometry(6, 1.3, 0.6), M(0xd8d0c0)); c.position.y = 0.65; grp.add(c);
+          for (const t of [-2.2, 0, 2.2]) this.colliders.add({ x: p.x + Math.cos(p.rot) * t, z: p.z - Math.sin(p.rot) * t, r: 0.9, top: p.y + 1.4, bottom: p.y - 1, kind: 'wall' });
+          break;
+        }
+        case 'house': {
+          const body = new THREE.Mesh(new THREE.BoxGeometry(6, 3.6, 5), M(0xf3e6cf)); body.position.y = 1.8; grp.add(body);
+          const roof = new THREE.Mesh(new THREE.ConeGeometry(4.6, 2.4, 4), M(0xc8553d)); roof.position.y = 4.8; roof.rotation.y = Math.PI / 4; grp.add(roof);
+          const door = new THREE.Mesh(new THREE.BoxGeometry(1, 1.8, 0.1), M(0x7a5236)); door.position.set(0, 0.9, 2.52); grp.add(door);
+          this.colliders.add({ x: p.x, z: p.z, r: 3.6, top: p.y + 6, bottom: p.y - 1, kind: 'house' }); break;
+        }
+        case 'tree': {
+          const t = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.4, 2.4, 6), M(0x7a5236)); t.position.y = 1.2; grp.add(t);
+          for (let k = 0; k < 3; k++) { const c = new THREE.Mesh(new THREE.ConeGeometry(2.3 - k * 0.6, 3, 7), M(w.biome.treeColors[0])); c.position.y = 2.7 + k * 1.8; grp.add(c); }
+          this.colliders.add({ x: p.x, z: p.z, r: 0.5, top: p.y + 8, bottom: p.y - 1, kind: 'tree' }); break;
+        }
+        case 'rock': {
+          const r = new THREE.Mesh(new THREE.IcosahedronGeometry(2.2, 0), M(w.biome.rock)); r.position.y = 0.8; r.scale.set(1.2, 0.8, 1); grp.add(r);
+          this.colliders.add({ x: p.x, z: p.z, r: 2.2, top: p.y + 3, bottom: p.y - 1, kind: 'rock' }); break;
+        }
+      }
+      add(grp, p.x, p.y, p.z, p.rot);
+    }
+    const bg = new THREE.IcosahedronGeometry(1, 1);
+    for (const m of w.movers) {
+      const mesh = new THREE.Mesh(bg, M(w.biome.rock));
+      mesh.scale.setScalar(m.r);
+      mesh.castShadow = true;
+      this.group.add(mesh);
+      const col: Collider = { x: m.x, z: m.z, r: m.r, hit: m.r, top: m.y + 4, bottom: m.y - 2, kind: 'boulder' };
+      this.colliders.add(col, m.amp + m.r + 2);
+      this.movers.push({ mesh, col, m });
+    }
+  }
+
+  private updateMovers(time: number) {
+    for (const { mesh, col, m } of this.movers) {
+      const s = Math.sin((time / m.period) * Math.PI * 2 + m.phase);
+      const x = m.x + m.ax * s * m.amp, z = m.z + m.az * s * m.amp;
+      col.x = x; col.z = z;
+      mesh.position.set(x, this.world.height(x, z) + m.r * 0.85, z);
+      mesh.rotation.x = s * 4; mesh.rotation.z = s * 2;
+    }
   }
 
   /** Split instances into grid cells so frustum + distance culling can skip most of them. */
@@ -110,15 +231,17 @@ export class WorldView {
     const mat = new THREE.ShaderMaterial({
       side: THREE.BackSide, depthWrite: false, fog: false,
       uniforms: {
-        top: { value: new THREE.Color(b.skyTop) }, horizon: { value: new THREE.Color(b.skyHorizon) },
-        sunDir: { value: this.sunDir }, sunCol: { value: new THREE.Color(b.sun) },
+        top: { value: new THREE.Color(this.pal.skyTop) }, horizon: { value: new THREE.Color(this.pal.horizon) },
+        sunDir: { value: this.sunDir }, sunCol: { value: new THREE.Color(this.pal.sun) }, uStars: { value: this.pal.stars },
       },
       vertexShader: `varying vec3 vDir; void main(){ vDir = normalize(position); vec4 p = modelViewMatrix*vec4(position,1.0); gl_Position = projectionMatrix*p; gl_Position.z = gl_Position.w; }`,
-      fragmentShader: `uniform vec3 top; uniform vec3 horizon; uniform vec3 sunDir; uniform vec3 sunCol; varying vec3 vDir;
+      fragmentShader: `uniform vec3 top; uniform vec3 horizon; uniform vec3 sunDir; uniform vec3 sunCol; uniform float uStars; varying vec3 vDir;
+        float hash(vec3 p){ p = fract(p*0.3183099+0.1); p *= 17.0; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
         void main(){ float h = clamp(vDir.y, -0.2, 1.0); float t = pow(clamp(h*1.6,0.0,1.0), 0.65);
           vec3 c = mix(horizon, top, t);
           float s = max(dot(normalize(vDir), normalize(sunDir)), 0.0);
           c += sunCol * (pow(s, 600.0)*1.5 + pow(s, 12.0)*0.18);
+          if (uStars > 0.0 && h > 0.05) { vec3 q = floor(normalize(vDir)*420.0); float st = step(0.9985, hash(q)); c += vec3(st) * uStars * smoothstep(0.05, 0.3, h); }
           if (h < 0.0) c = horizon;
           gl_FragColor = vec4(c, 1.0); }`,
     });
@@ -301,7 +424,7 @@ export class WorldView {
       const dropS = p.bridge > 0.3 ? 0 : 0.16;
       const pts: [number, number, THREE.Color][] = [[-sw, -dropS, verge], [-p.w, 0, c], [0, 0.04, c], [p.w, 0, c], [sw, -dropS, verge]];
       for (const [off, dy, cc] of pts) {
-        pos.push(p.x + nx * off, p.y + lift + dy, p.z + nz * off);
+        pos.push(p.x + nx * off, p.y + lift + dy + Math.max(-p.w, Math.min(p.w, off)) * p.bank, p.z + nz * off);
         col.push(cc.r, cc.g, cc.b);
       }
     }
@@ -330,8 +453,8 @@ export class WorldView {
           const a = s[i], b2 = s[i + 1];
           for (const q of [a, b2]) {
             const nx = -q.tz, nz = q.tx;
-            lp.push(q.x + nx * (off - width / 2), q.y + lift + 0.045 + (off === 0 ? 0.04 : 0.008), q.z + nz * (off - width / 2));
-            lp.push(q.x + nx * (off + width / 2), q.y + lift + 0.045 + (off === 0 ? 0.04 : 0.008), q.z + nz * (off + width / 2));
+            lp.push(q.x + nx * (off - width / 2), q.y + lift + 0.045 + (off === 0 ? 0.04 : 0.008) + (off - width / 2) * q.bank, q.z + nz * (off - width / 2));
+            lp.push(q.x + nx * (off + width / 2), q.y + lift + 0.045 + (off === 0 ? 0.04 : 0.008) + (off + width / 2) * q.bank, q.z + nz * (off + width / 2));
           }
           li.push(v, v + 1, v + 2, v + 1, v + 3, v + 2);
           v += 4;
@@ -364,8 +487,8 @@ export class WorldView {
       const side = cross > 0 ? 1 : -1;
       for (const q of [s[i], s[i + 1]]) {
         const nx = -q.tz * side, nz = q.tx * side;
-        pos.push(q.x + nx * (q.w - 0.1), q.y + 0.2, q.z + nz * (q.w - 0.1));
-        pos.push(q.x + nx * (q.w + 1.0), q.y + 0.08, q.z + nz * (q.w + 1.0));
+        pos.push(q.x + nx * (q.w - 0.1), q.y + 0.2 + side * q.w * q.bank, q.z + nz * (q.w - 0.1));
+        pos.push(q.x + nx * (q.w + 1.0), q.y + 0.08 + side * q.w * q.bank, q.z + nz * (q.w + 1.0));
       }
       uv.push(i * 0.5, 0, i * 0.5, 1, (i + 1) * 0.5, 0, (i + 1) * 0.5, 1);
       idx.push(v, v + 2, v + 1, v + 1, v + 2, v + 3);
@@ -420,7 +543,7 @@ export class WorldView {
           for (const q of [e(a, W), e(c, W), e(a, -W), e(c, -W)]) deckPos.push(q.x, q.y, q.z);
           deckIdx.push(dv, dv + 1, dv + 2, dv + 2, dv + 1, dv + 3); dv += 4;
         }
-        if (i % 6 === 0 && a.bridge > 0.6) {
+        if (i % 6 === 0 && a.bridge > 0.6 && !w.crossPoints.some(c => Math.hypot(c.x - a.x, c.z - a.z) < c.r)) {
           const ground = w.baseHeight(a.x, a.z) - 3;
           const hgt = a.y - 1.4 - ground;
           if (hgt > 1) {
@@ -681,7 +804,7 @@ export class WorldView {
     const q = this.quality;
     type Inst = { x: number; y: number; z: number; s: number; r: number; c: number; col?: number };
     const byKind = new Map<string, Inst[]>();
-    const nr: NearestRoad = { found: false, road: 0, seg: 0, t: 0, dist: 0, side: 0, y: 0, w: 0, bridge: 0, tunnel: false, surface: 'asphalt', s: 0, tx: 1, tz: 0 };
+    const nr: NearestRoad = { found: false, road: 0, seg: 0, t: 0, dist: 0, side: 0, y: 0, w: 0, bridge: 0, tunnel: false, surface: 'asphalt', s: 0, tx: 1, tz: 0, bank: 0 };
     const start = w.hasRoad ? w.roads[0].samples[0] : { x: 1e9, z: 1e9 };
     const place = (x: number, z: number, outer: boolean) => {
       const dens = b.treeDensity;
@@ -830,6 +953,19 @@ export class WorldView {
   }
 
   update(dt: number, time: number, focus: THREE.Vector3) {
+    this.updateMovers(time);
+    for (const c of this.coinMeshes) c.rotation.y = time * 2.5;
+    if (this.precip) {
+      this.precip.position.set(focus.x, focus.y - 5, focus.z);
+      const arr = ((this.precip as THREE.Points).geometry.getAttribute('position') as THREE.BufferAttribute);
+      const a = arr.array as Float32Array, stride = this.precip instanceof THREE.LineSegments ? 6 : 3;
+      const dy = this.precipSpeed * dt;
+      for (let i = 0; i < a.length; i += stride) {
+        a[i + 1] -= dy; if (stride === 6) a[i + 4] -= dy; else { a[i] += Math.sin(time + i) * 0.01; }
+        if (a[i + 1] < 0) { a[i + 1] += 40; if (stride === 6) a[i + 4] += 40; }
+      }
+      arr.needsUpdate = true;
+    }
     this.waterUniform.value = time;
     if (this.padTex) this.padTex.offset.y = (time * 1.6) % 1;
     for (const c of this.clouds.children) { c.position.x += dt * 4; if (c.position.x > 3400) c.position.x -= 6800; }

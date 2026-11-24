@@ -1,17 +1,32 @@
-import { Game, todayKey, dailySeed, dailyNumber } from './game/game';
+import { Game, todayKey, dailySeed, dailyNumber, Mode } from './game/game';
 import { UI } from './ui/ui';
 import { net } from './game/net';
 import { TrackEditor } from './editor/editor';
 import { decodeTrack, trackSeed } from './editor/tracks';
+import { Music } from './game/music';
+import { PhotoMode } from './game/photo';
+import { store } from './game/storage';
+import { weekKey } from './game/features';
 
 const game = new Game(document.getElementById('game') as HTMLCanvasElement);
 const ui = new UI(game);
 const editor = new TrackEditor(game);
 editor.setToast((t, s) => ui.toast(t, s));
 ui.editor = editor;
-(window as any).editor = editor;
 game.editorHooks = { update: dt => editor.update(dt), focus: () => editor.focus() };
-(window as any).game = game; // handy for debugging in the console
+const photo = new PhotoMode(game, () => { game.setPaused(true); document.getElementById('pause')!.classList.remove('hidden'); });
+ui.photo = photo;
+game.photoHooks = photo;
+
+// procedural music starts with the first interaction (browsers block audio before that)
+const music = new Music();
+music.volume = store.settings.music;
+const startAudio = () => { game.audio.ensure(); if (game.audio.ctx) music.start(game.audio.ctx); };
+window.addEventListener('pointerdown', startAudio, { once: true });
+window.addEventListener('keydown', startAudio, { once: true });
+
+// handy for debugging in the console
+Object.assign(window as any, { game, editor, music });
 
 (async () => {
   net.ping();
@@ -21,9 +36,21 @@ game.editorHooks = { update: dt => editor.update(dt), focus: () => editor.focus(
   const room = params.get('room');
   if (room) ui.joinFromLink(room);
   const shared = params.get('track');
-  if (shared) {
-    const def = decodeTrack(shared);
+  const def = shared ? decodeTrack(shared) : null;
+  if (shared && !def) ui.toast('Could not open that track link');
+
+  // ghost duel: ?duel=<board key>&id=<player>&map=<seed>&mode=<mode>
+  const duel = params.get('duel'), duelId = params.get('id'), map = params.get('map');
+  if (duel && duelId && map) {
+    const mode = (params.get('mode') || 'daily') as Mode;
+    game.customGhost = { seed: def ? trackSeed(def) : map, id: duelId, ghostSeed: duel };
     if (def) await game.load(trackSeed(def), 'track', def.name, 'ready', def);
-    else ui.toast('Could not open that track link');
+    else if (map.startsWith('daily-')) await game.load(map, map === dailySeed(d) ? 'daily' : 'past', `#${dailyNumber(map.slice(6))}`, 'ready');
+    else if (map.startsWith('weekly-')) await game.load(map, 'weekly', `Weekly ${map.slice(12)}`, 'ready');
+    else await game.load(map, mode === 'random' ? 'random' : 'custom', 'Challenge', 'ready');
+    ui.toast('⚔ Ghost challenge', 'Beat your friend\'s ghost to the finish!');
+    void weekKey;
+  } else if (def) {
+    await game.load(trackSeed(def), 'track', def.name, 'ready', def);
   }
 })();

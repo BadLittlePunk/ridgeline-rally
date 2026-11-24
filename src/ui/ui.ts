@@ -1,7 +1,12 @@
 // DOM user interface: menus, modals, garage, HUD, results, replay controls, toasts.
 import { Game, State, fmtTime, todayKey, dailySeed, dailyNumber, biomeForSeed, Mode } from '../game/game';
 import { store, ACHIEVEMENTS, BODIES, WHEELS, TRAILS, ACCESSORIES, PAINTS, isUnlocked, Item } from '../game/storage';
-import { net, RoomInfo, BoardEntry } from '../game/net';
+import { net, hub, RoomInfo, BoardEntry, HubTrack } from '../game/net';
+import type { FinishInfo } from '../game/game';
+import { MEDAL_ICON, levelOf, xpForLevel, weeklySeed, weekKey, TUTORIAL_TRACK } from '../game/features';
+import { STRIPES, STICKERS, CLASS_REQ, reqLabel } from '../game/storage';
+import { CAR_CLASSES, CarClass } from '../vehicle/physics';
+import type { PhotoMode } from '../game/photo';
 import type { TrackEditor } from '../editor/editor';
 import { savedTracks, decodeTrack, trackSeed } from '../editor/tracks';
 
@@ -11,6 +16,8 @@ const esc = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt
 export class UI {
   private screens = ['menu', 'modal', 'garage', 'hud', 'pause', 'results', 'replayBar', 'lobby', 'loading', 'editor'];
   editor!: TrackEditor;
+  photo!: PhotoMode;
+  private rated = new Set<string>();
   private deltaTimer = 0;
   private gtab = 'body';
   private mpResults: { name: string; time: number }[] = [];
@@ -24,6 +31,12 @@ export class UI {
       toast: (t, s) => this.toast(t, s),
       delta: ms => this.showDelta(ms),
       room: r => this.renderRoom(r),
+      hint: t => { const el = $('hudHint'); el.classList.toggle('hidden', !t); if (t) el.textContent = t; },
+      driftEvent: e => {
+        if (e.kind === 'bank') this.toast(`💨 +${e.value.toLocaleString()}`, 'Drift banked');
+        else if (e.kind === 'lost') this.toast(`💥 Chain lost`, `-${e.value.toLocaleString()} points`);
+      },
+      chat: (name, text, emote) => this.addChat(name, text, !!emote),
       mpFinish: (name, time) => { this.mpResults.push({ name, time }); this.toast(`🏁 ${name}`, `finished in ${fmtTime(time)}`); this.renderMpResults(); },
     };
     document.addEventListener('click', e => {
@@ -44,6 +57,10 @@ export class UI {
     });
     $<HTMLInputElement>('replaySeek').addEventListener('input', e => this.game.replaySeek(+(e.target as HTMLInputElement).value / 1000));
     this.hudLoop();
+    const sendChat = () => { const i = $<HTMLInputElement>('chatIn'); const t = i.value.trim(); if (t) { this.game.mp.chat(t); i.value = ''; } };
+    $('chatSend').onclick = sendChat;
+    $<HTMLInputElement>('chatIn').onkeydown = e => { if (e.key === 'Enter') sendChat(); e.stopPropagation(); };
+    document.querySelectorAll<HTMLElement>('[data-emote]').forEach(b => b.onclick = () => this.game.mp.emote(b.dataset.emote!));
     setInterval(() => this.updateCountdown(), 1000);
   }
 
@@ -67,6 +84,9 @@ export class UI {
     $('hudTrack').textContent = g.label;
     document.querySelectorAll<HTMLElement>('[data-trackonly]').forEach(el => el.classList.toggle('hidden', g.mode !== 'track' || !g.currentTrack));
     $('mpList').classList.toggle('hidden', g.mode !== 'multi' || !['racing', 'finished'].includes(s));
+    $('chatLog').classList.toggle('hidden', g.mode !== 'multi');
+    $('hudDrift').classList.toggle('hidden', g.mode !== 'drift');
+    if (s !== 'ready' && s !== 'racing' && s !== 'countdown') $('hudHint').classList.add('hidden');
     $('minimap').classList.toggle('hidden', !store.settings.showMinimap);
   }
 
@@ -98,12 +118,22 @@ export class UI {
       }
       case 'open-seed': this.openSeed(); break;
       case 'open-past': this.openPast(); break;
-      case 'open-board': this.openBoard(g.seed || dailySeed(todayKey())); break;
+      case 'open-board': this.openBoard(g.world ? g.recSeed : dailySeed(todayKey())); break;
       case 'open-multi': this.openMulti(); break;
       case 'open-settings': this.openSettings(); break;
       case 'open-garage': g.setState('garage'); break;
       case 'open-builder': if (g.mode === 'multi') { g.mp.leave(); g.clearRemotes(); } await this.editor.open(); break;
       case 'open-tracks': this.openTracks(); break;
+      case 'open-hub': this.openHub(); break;
+      case 'play-weekly': await g.load(weeklySeed(), 'weekly', `Weekly ${weekKey().slice(5)}`, 'ready'); break;
+      case 'play-drift': { const d = todayKey(); await g.load(dailySeed(d), 'drift', `Drift #${dailyNumber(d)}`, 'ready'); this.toast('💨 Drift mode', 'Score points by drifting — chain drifts for a multiplier, crashing loses the chain'); break; }
+      case 'play-tutorial': await g.load('tutorial', 'tutorial', 'Driving School', 'ready', TUTORIAL_TRACK); break;
+      case 'photo': $('pause').classList.add('hidden'); this.photo.enter(); break;
+      case 'duel': {
+        const link = g.duelLink();
+        try { await navigator.clipboard.writeText(link); this.toast('⚔ Challenge link copied', 'Send it to a friend — they race against your ghost'); } catch { prompt('Copy this link:', link); }
+        break;
+      }
       case 'editor-exit': this.editor.close(); await this.quitToMenu(); break;
       case 'edit-track': {
         const t = g.currentTrack; if (!t) break;
@@ -171,6 +201,11 @@ export class UI {
     $('profileName').textContent = store.profile.name;
     const rec = store.record(seed);
     $('dailyPB').textContent = fmtTime(rec?.best);
+    $('dailyMedal').textContent = MEDAL_ICON[store.profile.medals[seed] ?? 0];
+    const xp = store.profile.xp, lvl = levelOf(xp), a = xpForLevel(lvl), b2 = xpForLevel(lvl + 1);
+    $('profileLevel').textContent = 'Lv ' + lvl;
+    ($('xpFill') as HTMLElement).style.width = Math.round(((xp - a) / (b2 - a)) * 100) + '%';
+    $('xpText').textContent = `${xp - a}/${b2 - a} XP`;
     // map thumbnail
     const c = $<HTMLCanvasElement>('dailyMap');
     const ctx = c.getContext('2d')!;
@@ -258,28 +293,43 @@ export class UI {
 
   async openBoard(seed: string) {
     const g = this.game;
-    const isDaily = seed.startsWith('daily-');
-    const title = isDaily ? `Leaderboard · #${dailyNumber(seed.slice(6))}` : `Leaderboard · ${g.label || seed}`;
-    this.openModal(title, `<div class="tabs" id="boardTabs"><button class="on" data-bt="all">Global</button><button data-bt="friends">Friends</button></div><div id="boardList"><div class="note">Loading…</div></div>`);
-    const res = await net.leaderboard(seed);
+    const base = seed.replace(/^drift:/, '').replace(/:(muscle|buggy)$/, '');
+    const isDaily = base.startsWith('daily-');
+    const isDrift = seed.startsWith('drift:');
+    const cls = seed.match(/:(muscle|buggy)$/)?.[1];
+    const title = (isDrift ? 'Drift scores' : 'Leaderboard') + ' · ' + (isDaily ? `#${dailyNumber(base.slice(6))}` : base.startsWith('weekly-') ? 'Weekly ' + base.slice(12) : g.label || base) + (cls ? ` · ${CAR_CLASSES[cls as CarClass].name}` : '');
+    this.openModal(title, `<div class="tabs" id="boardTabs"><button class="on" data-bt="all">Global</button><button data-bt="friends">Friends</button><button data-bt="clubs">Clubs</button></div><div id="boardList"><div class="note">Loading…</div></div>`);
+    type Row = { id: string; name: string; club?: string; value: number; rank: number; hasGhost?: boolean };
+    let rows: Row[] = [], online = false;
+    if (isDrift) { const r = await hub.scores(seed); online = r.online; rows = r.entries.map((e, i) => ({ id: e.id, name: e.name, club: e.club, value: e.score, rank: e.rank ?? i + 1, hasGhost: false })); }
+    else { const r = await net.leaderboard(seed); online = r.online; rows = r.entries.map((e: BoardEntry, i) => ({ id: e.id, name: e.name, club: e.club, value: e.time, rank: e.rank ?? i + 1, hasGhost: e.hasGhost })); }
+    const fmt = (v: number) => isDrift ? v.toLocaleString() + ' pts' : fmtTime(v);
     const render = (filter: string) => {
       const friends = new Set(store.profile.friends.map(f => f.id));
-      let entries: BoardEntry[] = res.entries.map((e, i) => ({ ...e, rank: e.rank ?? i + 1 }));
-      if (filter === 'friends') entries = entries.filter(e => friends.has(e.id) || e.id === store.profile.id);
       const me = store.profile.id;
-      const rows = entries.map(e => `
-        <div class="row ${e.id === me ? 'me' : ''}">
-          <span class="rank">${e.rank}</span><span class="nm">${esc(e.name)}</span><span class="tm">${fmtTime(e.time)}</span>
-          ${e.hasGhost !== false ? `<button class="btn small" data-ghost="${esc(e.id)}">Race ghost</button>` : ''}
-          ${e.id !== me ? `<button class="btn small" data-friend="${esc(e.id)}" data-name="${esc(e.name)}">${friends.has(e.id) ? '★' : '☆'}</button>` : ''}
-        </div>`).join('');
-      $('boardList').innerHTML = (res.online ? '' : '<div class="note">Server offline — showing local records on this device.</div>') + (rows || '<div class="note">No times yet. Be the first!</div>');
+      let html = '';
+      if (filter === 'clubs') {
+        // club standings: every member's placing earns points (1st = 100, 2nd = 99, ...)
+        const pts = new Map<string, { score: number; members: number }>();
+        for (const r of rows) if (r.club) { const c = pts.get(r.club) ?? { score: 0, members: 0 }; c.score += Math.max(1, 101 - r.rank); c.members++; pts.set(r.club, c); }
+        html = [...pts.entries()].sort((x, y) => y[1].score - x[1].score).map(([club, c], i) => `<div class="row ${club === store.profile.club ? 'me' : ''}"><span class="rank">${i + 1}</span><span class="nm">[${esc(club)}] <small class="muted">${c.members} driver${c.members > 1 ? 's' : ''}</small></span><span class="tm">${c.score} pts</span></div>`).join('')
+          || '<div class="note">No clubs on this board yet. Set a club tag in Settings to represent yours!</div>';
+      } else {
+        const list = filter === 'friends' ? rows.filter(e => friends.has(e.id) || e.id === me) : rows;
+        html = list.map(e => `
+          <div class="row ${e.id === me ? 'me' : ''}">
+            <span class="rank">${e.rank}</span><span class="nm">${e.club ? `<small class="muted">[${esc(e.club)}]</small> ` : ''}${esc(e.name)}</span><span class="tm">${fmt(e.value)}</span>
+            ${!isDrift && e.hasGhost !== false ? `<button class="btn small" data-ghost="${esc(e.id)}">Race ghost</button>` : ''}
+            ${e.id !== me ? `<button class="btn small" data-friend="${esc(e.id)}" data-name="${esc(e.name)}">${friends.has(e.id) ? '★' : '☆'}</button>` : ''}
+          </div>`).join('') || `<div class="note">No ${isDrift ? 'scores' : 'times'} yet. Be the first!</div>`;
+      }
+      $('boardList').innerHTML = (online ? '' : '<div class="note">Server offline — showing local records on this device.</div>') + html;
       $('boardList').querySelectorAll<HTMLElement>('[data-ghost]').forEach(b => b.onclick = async () => {
-        g.customGhost = { seed, id: b.dataset.ghost! };
+        g.customGhost = { seed: base, id: b.dataset.ghost!, ghostSeed: seed };
         this.closeModal();
-        if (g.seed !== seed) {
-          const mode: Mode = isDaily ? (seed === dailySeed(todayKey()) ? 'daily' : 'past') : g.mode;
-          await g.load(seed, mode, isDaily ? `#${dailyNumber(seed.slice(6))}` : g.label, 'ready');
+        if (g.seed !== base) {
+          const mode: Mode = isDaily ? (base === dailySeed(todayKey()) ? 'daily' : 'past') : base.startsWith('weekly-') ? 'weekly' : g.mode;
+          await g.load(base, mode, isDaily ? `#${dailyNumber(base.slice(6))}` : g.label, 'ready', g.currentTrack ?? undefined);
         } else { await g.loadGhost(); g.restart(); }
         $('results').classList.add('hidden');
         this.onState(g.state);
@@ -301,10 +351,51 @@ export class UI {
     });
   }
 
+  // ------------------------------------------------------------------ community tracks
+  async openHub() {
+    this.openModal('Community tracks', `<div id="hubToday"></div><div class="tabs" id="hubTabs"><button class="on" data-ht="top">Top rated</button><button data-ht="new">Newest</button></div><div id="hubList"><div class="note">Loading…</div></div>
+      <div class="note">Build a track in the 🛠 Builder and press Publish to share it here.</div>`);
+    if (!(await net.ping())) { $('hubList').innerHTML = '<div class="err">The community hub needs the online server.</div>'; return; }
+    const row = (t: HubTrack) => `<div class="row"><span class="nm">${esc(t.name)} <small class="muted">by ${esc(t.author || 'someone')} · ${t.plays} plays</small></span>
+      <span class="stars">${t.votes ? '★'.repeat(Math.round(t.rating)) + '☆'.repeat(5 - Math.round(t.rating)) : '<small class="muted">unrated</small>'}</span>
+      <button class="btn small primary" data-hrace="${t.id}">Race</button></div>`;
+    let cache: HubTrack[] = [];
+    const bind = () => $('modalBody').querySelectorAll<HTMLElement>('[data-hrace]').forEach(b => b.onclick = async () => {
+      const t = cache.find(x => x.id === b.dataset.hrace)!;
+      this.closeModal();
+      this.game.hubTrackId = t.id;
+      const { trackSeed } = await import('../editor/tracks');
+      await this.game.load(trackSeed(t.def), 'track', t.name, 'ready', t.def);
+    });
+    const today = await hub.today();
+    if (today) { cache.push(today); $('hubToday').innerHTML = `<div class="hub-today"><div class="label">⭐ Track of the day</div>${row(today)}</div>`; }
+    const load = async (sort: 'top' | 'new') => {
+      const list = await hub.tracks(sort);
+      cache = [...(today ? [today] : []), ...list];
+      $('hubList').innerHTML = list.map(row).join('') || '<div class="note">No tracks published yet — be the first!</div>';
+      bind();
+    };
+    $('hubTabs').querySelectorAll<HTMLElement>('[data-ht]').forEach(b => b.onclick = () => { $('hubTabs').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); load(b.dataset.ht as 'top' | 'new'); });
+    await load('top');
+  }
+
+  private addChat(name: string, text: string, emote: boolean) {
+    const log = $('chatLog');
+    const d = document.createElement('div');
+    if (emote) d.className = 'emote';
+    d.innerHTML = `<b>${esc(name)}</b> ${esc(text)}`;
+    log.appendChild(d);
+    while (log.children.length > 6) log.firstChild!.remove();
+    setTimeout(() => d.remove(), 9000);
+  }
+
   private openSettings() {
     const s = store.settings, p = store.profile;
     this.openModal('Settings', `
       <div class="field">Driver name<input type="text" id="setName" maxlength="20" value="${esc(p.name)}" /></div>
+      <div class="field">Club tag (up to 5 letters — shown on leaderboards, clubs compete)<input type="text" id="setClub" maxlength="5" value="${esc(p.club)}" style="text-transform:uppercase" /></div>
+      <div class="field">Weather<select id="setWeather"><option value="auto">Varies by map (rain, night, fog, snow…)</option><option value="clear">Always clear</option></select></div>
+      <div class="field">Music volume<input type="range" id="setMusic" min="0" max="1" step="0.05" value="${s.music}" /></div>
       <div class="field">Graphics quality<select id="setQ"><option value="high">High</option><option value="medium">Medium</option><option value="low">Low (fast)</option></select></div>
       <div class="field">Volume<input type="range" id="setVol" min="0" max="1" step="0.05" value="${s.volume}" /></div>
       <div class="field">Field of view <span id="fovV">${s.fov}°</span><input type="range" id="setFov" min="55" max="90" step="1" value="${s.fov}" /></div>
@@ -318,12 +409,15 @@ export class UI {
     $<HTMLSelectElement>('setQ').value = s.quality;
     $<HTMLSelectElement>('setGhost').value = s.ghostTarget === 'custom' ? 'pb' : s.ghostTarget;
     $<HTMLSelectElement>('setUnits').value = s.units;
+    $<HTMLSelectElement>('setWeather').value = s.weather;
+    $<HTMLInputElement>('setMusic').oninput = e => (window as any).music?.setVolume(+(e.target as HTMLInputElement).value);
     $<HTMLInputElement>('setVol').oninput = e => this.game.audio.setVolume(+(e.target as HTMLInputElement).value);
     $<HTMLInputElement>('setFov').oninput = e => { $('fovV').textContent = (e.target as HTMLInputElement).value + '°'; };
     $('setSave').onclick = async () => {
       const g = this.game;
       const q = $<HTMLSelectElement>('setQ').value as typeof s.quality;
       const qChanged = q !== s.quality;
+      const qChangedFlag = () => qChanged;
       p.name = $<HTMLInputElement>('setName').value.trim().slice(0, 20) || p.name;
       s.quality = q;
       s.volume = +$<HTMLInputElement>('setVol').value;
@@ -333,6 +427,13 @@ export class UI {
       s.ghostTarget = gt;
       s.units = $<HTMLSelectElement>('setUnits').value as typeof s.units;
       s.showMinimap = $<HTMLInputElement>('setMap').checked;
+      p.club = $<HTMLInputElement>('setClub').value.replace(/[^\w]/g, '').slice(0, 5).toUpperCase();
+      const wNew = $<HTMLSelectElement>('setWeather').value as typeof s.weather;
+      const weatherChanged = wNew !== s.weather;
+      s.weather = wNew;
+      s.music = +$<HTMLInputElement>('setMusic').value;
+      (window as any).music?.setVolume(s.music);
+      if (weatherChanged && g.world && !qChangedFlag()) setTimeout(() => g.load(g.seed, g.mode, g.label, g.state === 'menu' ? 'menu' : 'ready', g.currentTrack ?? undefined), 0);
       s.dynamicRes = $<HTMLInputElement>('setDyn').checked;
       s.showGhost = $<HTMLInputElement>('setShowGhost').checked;
       g.ghostVisible = s.showGhost;
@@ -423,11 +524,19 @@ export class UI {
     const p = store.profile, look = p.look;
     const body = $('garageBody');
     const reqName = (id?: string) => ACHIEVEMENTS.find(a => a.id === id)?.name ?? '';
-    const items = <T extends string>(list: Item<T>[], cur: T, key: 'body' | 'wheels' | 'trail' | 'accessory') => list.map(it => {
+    const items = <T extends string>(list: Item<T>[], cur: T, key: 'body' | 'wheels' | 'trail' | 'accessory' | 'stripe' | 'sticker') => list.map(it => {
       const ok = isUnlocked(it.req);
-      return `<div class="gitem ${it.id === cur ? 'on' : ''} ${ok ? '' : 'locked'}" data-k="${key}" data-v="${it.id}" data-ok="${ok}">${ok ? '' : '🔒 '}${it.name}${ok ? '' : `<small>Unlock: ${reqName(it.req)}</small>`}</div>`;
+      return `<div class="gitem ${it.id === cur ? 'on' : ''} ${ok ? '' : 'locked'}" data-k="${key}" data-v="${it.id}" data-ok="${ok}">${ok ? '' : '🔒 '}${it.name}${ok ? '' : `<small>Unlock: ${reqLabel(it.req, reqName)}</small>`}</div>`;
     }).join('');
     switch (this.gtab) {
+      case 'class': body.innerHTML = (Object.keys(CAR_CLASSES) as CarClass[]).map(c => {
+        const ok = isUnlocked(CLASS_REQ[c]);
+        return `<div class="gitem class-card ${p.carClass === c ? 'on' : ''} ${ok ? '' : 'locked'}" data-k="carClass" data-v="${c}" data-ok="${ok}">${ok ? '' : '🔒 '}${CAR_CLASSES[c].name}<small>${CAR_CLASSES[c].desc}${ok ? '' : ' · Unlock: ' + reqLabel(CLASS_REQ[c], reqName)}</small></div>`;
+      }).join(''); break;
+      case 'livery': body.innerHTML = `<div class="label" style="grid-column:span 2">Stripes</div>` + items(STRIPES, look.stripe ?? 'none', 'stripe')
+        + `<div class="label" style="grid-column:span 2">Stripe colour</div>` + PAINTS.map(c => `<div class="gitem ${c === look.color2 ? 'on' : ''}" data-k="color2" data-v="${c}" data-ok="true"><div class="swatch" style="height:26px;background:#${c.toString(16).padStart(6, '0')}"></div></div>`).join('')
+        + `<div class="label" style="grid-column:span 2">Sticker</div>` + items(STICKERS, look.sticker ?? 'none', 'sticker')
+        + `<div class="field" style="grid-column:span 2">Door number (blank for none)<input type="text" id="gNumber" maxlength="2" value="${(look.number ?? -1) >= 0 ? look.number : ''}" /></div>`; break;
       case 'body': body.innerHTML = items(BODIES, look.body, 'body'); break;
       case 'wheels': body.innerHTML = items(WHEELS, look.wheels, 'wheels'); break;
       case 'trail': body.innerHTML = items(TRAILS, look.trail, 'trail'); break;
@@ -438,15 +547,19 @@ export class UI {
     body.querySelectorAll<HTMLElement>('[data-k]').forEach(el => el.onclick = () => {
       if (el.dataset.ok !== 'true') { this.toast('Locked', 'Earn the award to unlock this item'); return; }
       const k = el.dataset.k!, v = el.dataset.v!;
-      if (k === 'paint') look.paint = +v; else (look as any)[k] = v;
+      if (k === 'carClass') { p.carClass = v as CarClass; store.saveProfile(); this.game.phys?.setClass(p.carClass); this.game.audio.setClass(p.carClass); this.toast(`${CAR_CLASSES[p.carClass].name} selected`, 'Records and leaderboards are kept separately for each class'); this.renderGarage(); return; }
+      if (k === 'paint' || k === 'color2') (look as any)[k] = +v; else (look as any)[k] = v;
       store.saveProfile();
       this.game.rebuildCar();
       this.renderGarage();
     });
+    const num = document.getElementById('gNumber') as HTMLInputElement | null;
+    if (num) num.onchange = () => { const n = parseInt(num.value, 10); look.number = Number.isFinite(n) ? Math.max(0, Math.min(99, n)) : -1; store.saveProfile(); this.game.rebuildCar(); };
+    $('garageNote').textContent = `Level ${levelOf(p.xp)} · ${p.xp} XP — cosmetics never change handling. Car classes drive differently and race on their own leaderboards.`;
   }
 
   // ------------------------------------------------------------------ results
-  private showResults(info: { time: number; pb: number | null; newPB: boolean; rank: number | null; total: number; wr: number | null; submitted: boolean }) {
+  private showResults(info: FinishInfo) {
     const g = this.game;
     $('resTitle').textContent = g.mode === 'practice' ? 'Practice run' : `${g.label} complete`;
     $('resTime').textContent = fmtTime(info.time);
@@ -456,6 +569,31 @@ export class UI {
     $('resWR').textContent = fmtTime(info.wr);
     const gap = info.wr != null ? info.time - info.wr : null;
     $('resGap').textContent = gap == null ? '—' : gap <= 0 ? 'RECORD!' : '+' + (gap / 1000).toFixed(3) + 's';
+    // drift runs show points instead of times
+    ($('resWR').previousElementSibling as HTMLElement).textContent = info.drift ? 'Best score' : 'World record';
+    ($('resGap').previousElementSibling as HTMLElement).textContent = info.drift ? 'Time' : 'Gap to record';
+    ($('resPB').previousElementSibling as HTMLElement).textContent = info.drift ? 'Your best' : 'Personal best';
+    if (info.drift) {
+      $('resTime').textContent = info.drift.score.toLocaleString() + ' pts';
+      $('resPB').textContent = info.drift.pb.toLocaleString();
+      $('resWR').textContent = info.drift.best != null ? info.drift.best.toLocaleString() : '—';
+      $('resGap').textContent = fmtTime(info.time);
+      $('resRank').textContent = info.drift.rank ? `#${info.drift.rank} of ${info.drift.total}` : '—';
+    }
+    const m = info.medals;
+    $('resMedal').innerHTML = info.drift || !m.author ? '' : `<span class="big">${MEDAL_ICON[info.medal] || '—'}</span>`
+      + [['🥉', m.bronze, 1], ['🥈', m.silver, 2], ['🥇', m.gold, 3], ['💎', m.author, 4]].map(([ic, t, lv]) => `<span class="${info.medal >= (lv as number) ? 'got' : ''}">${ic} ${fmtTime(t as number)}</span>`).join('');
+    $('resXp').textContent = `+${Math.round(info.xp)} XP · Level ${levelOf(store.profile.xp)}${info.levelUp ? ' ⭐ LEVEL UP!' : ''}`;
+    const tid = g.mode === 'track' ? g.hubTrackId : null;
+    $('resRate').classList.toggle('hidden', !tid);
+    if (tid) {
+      $('resRate').innerHTML = 'Rate this track: ' + [1, 2, 3, 4, 5].map(n => `<button data-star="${n}">★</button>`).join('');
+      $('resRate').querySelectorAll<HTMLElement>('[data-star]').forEach(b => b.onclick = async () => {
+        const n = +b.dataset.star!;
+        $('resRate').querySelectorAll<HTMLElement>('[data-star]').forEach(x => x.classList.toggle('on', +x.dataset.star! <= n));
+        try { await hub.rate(tid, n); this.rated.add(tid); this.toast('Thanks for rating!'); } catch { this.toast('Could not save rating'); }
+      });
+    }
     this.renderMpResults();
     setTimeout(() => { if (g.state === 'finished') this.show('hud', 'results'); }, 900);
   }
@@ -496,6 +634,8 @@ export class UI {
       $('hudSurface').textContent = h.surface;
       $('cpCount').textContent = `${h.cp}/${h.cpTotal}`;
       $('cpDist').textContent = `${Math.round(h.nextDist)} m`;
+      $('hudCoins').textContent = `${h.coins.got}/${h.coins.total}`;
+      if (h.drift) { $('driftScore').textContent = h.drift.score.toLocaleString(); $('driftChain').textContent = h.drift.chain > 0 ? `+${h.drift.chain.toLocaleString()}  x${h.drift.combo}` : ''; }
       if (lastCp !== h.cp + h.cpTotal * 100) {
         lastCp = h.cp + h.cpTotal * 100;
         $('cpPips').innerHTML = Array.from({ length: h.cpTotal }, (_, i) => `<i class="${i < h.cp ? 'on' : ''}"></i>`).join('');

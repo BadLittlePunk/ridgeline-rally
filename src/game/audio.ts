@@ -6,6 +6,12 @@ export class GameAudio {
   private skidGain!: GainNode; private windGain!: GainNode; private rumbleGain!: GainNode; private rumbleFilter!: BiquadFilterNode;
   private noiseBuf!: AudioBuffer;
   volume = 0.7;
+  /** engine character per car class */
+  private engBase = 55; private engRange = 120;
+  setClass(c: string) {
+    if (c === 'muscle') { this.engBase = 38; this.engRange = 95; } else if (c === 'buggy') { this.engBase = 70; this.engRange = 150; } else { this.engBase = 55; this.engRange = 120; }
+    if (this.engA) this.engA.type = c === 'muscle' ? 'sawtooth' : c === 'buggy' ? 'square' : 'sawtooth';
+  }
   gear = 1;
   rpm = 0;
 
@@ -53,7 +59,7 @@ export class GameAudio {
     let rpm = Math.min(1, Math.max(0, (kmh - lo) / (Math.min(hi, 190) - lo)));
     if (airborne) rpm = Math.min(1, rpm + throttle * 0.25);
     this.rpm += (rpm - this.rpm) * 0.2;
-    const f = 55 + this.rpm * 120 + (boosting ? 18 : 0);
+    const f = this.engBase + this.rpm * this.engRange + (boosting ? 18 : 0);
     this.engA.frequency.setTargetAtTime(f, t, 0.03);
     this.engB.frequency.setTargetAtTime(f * 0.5, t, 0.03);
     this.engFilter.frequency.setTargetAtTime(500 + throttle * 1200 + this.rpm * 800, t, 0.05);
@@ -89,4 +95,7 @@ export class GameAudio {
   impact(v: number) { this.burst(0.3, 900, 0.35 * v + 0.05); this.tone(90, 0.15, 'square', 0.15 * v); }
   click() { this.tone(660, 0.06, 'triangle', 0.08); }
   jump() { this.tone(300, 0.18, 'sine', 0.1, 0, 300); }
+  coin() { this.tone(988, 0.12, 'square', 0.08); this.tone(1319, 0.3, 'square', 0.08, 0.08); }
+  splash() { this.burst(0.35, 2400, 0.12, 'highpass'); }
+  emote() { this.tone(740, 0.1, 'triangle', 0.08); }
 }

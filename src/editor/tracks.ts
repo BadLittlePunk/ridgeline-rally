@@ -19,13 +19,17 @@ export function normalise(def: TrackDef): TrackDef {
     ramps: def.ramps.map(([x, z, b]) => [r(x), r(z), b ? 1 : 0] as [number, number, number]).slice(0, 30),
     pads: def.pads.map(([x, z]) => [r(x), r(z)] as [number, number]).slice(0, 30),
     ...(def.surface ? { surface: def.surface } : {}),
+    ...(def.weather && def.weather !== 'clear' ? { weather: def.weather } : {}),
+    ...(def.banking ? { banking: true } : {}),
+    ...(def.props?.length ? { props: def.props.slice(0, 120).map(([t, x, z, a]) => [t, r(x), r(z), Math.round(a * 100) / 100] as [typeof t, number, number, number]) } : {}),
+    ...(def.branches?.length ? { branches: def.branches.slice(0, 6).map(b => b.map(r) as [number, number, number, number, number, number]) } : {}),
   };
 }
 
 /** Same layout => same id, so everyone driving a shared track shares a leaderboard. The name is not part of it. */
 export function trackSeed(def: TrackDef): string {
   const n = normalise(def);
-  const key = JSON.stringify([n.biome, n.terrain, n.points, n.ramps, n.pads, n.surface ?? '']);
+  const key = JSON.stringify([n.biome, n.terrain, n.points, n.ramps, n.pads, n.surface ?? ''].concat(n.weather || n.banking || n.props || n.branches ? [n.weather ?? '', !!n.banking, n.props ?? [], n.branches ?? []] as never[] : []));
   return 'track-' + hashString(key).toString(36) + hashString(key + '#').toString(36);
 }
 
@@ -44,7 +48,7 @@ export function decodeTrack(code: string): TrackDef | null {
     const json = new TextDecoder().decode(Uint8Array.from(bin, c => c.charCodeAt(0)));
     const d = JSON.parse(json);
     if (!d || !Array.isArray(d.points) || typeof d.biome !== 'string') return null;
-    return normalise({ v: 1, name: d.name, biome: d.biome, terrain: d.terrain ?? 'x', points: d.points, ramps: d.ramps ?? [], pads: d.pads ?? [], surface: d.surface });
+    return normalise({ v: 1, name: d.name, biome: d.biome, terrain: d.terrain ?? 'x', points: d.points, ramps: d.ramps ?? [], pads: d.pads ?? [], surface: d.surface, weather: d.weather, banking: d.banking, props: d.props, branches: d.branches });
   } catch { return null; }
 }
 
