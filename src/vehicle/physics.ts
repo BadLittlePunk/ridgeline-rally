@@ -20,30 +20,30 @@ export const EMPTY_INPUT: CarInput = { throttle: 0, brake: 0, steer: 0, handbrak
 
 export const TUNING = {
   mass: 1050,
-  gravity: 9.81 * 1.55,
+  gravity: 9.81 * 1.35,
   springK: 42000,
   damperC: 4200,
   restLength: 0.42,
-  maxAccel: 10.5,          // m/s^2 at standstill
-  topSpeed: 40,            // m/s (~144 km/h)
-  boostTop: 50,
-  boostAccel: 9,
-  reverseTop: 13,
-  brakeDecel: 26,
+  maxAccel: 7.5,           // m/s^2 at standstill (0-100 km/h in ~5 s)
+  topSpeed: 33,            // m/s (~119 km/h)
+  boostTop: 42,
+  boostAccel: 7,
+  reverseTop: 11,
+  brakeDecel: 18,
   baseMu: 1.25,
   peakSlip: 0.16,          // rad
   maxSteerLow: 0.6,
-  maxSteerHigh: 0.17,
-  steerRate: 4.5,
+  maxSteerHigh: 0.2,
+  steerRate: 3.8,
   wheelbase: 2.4,
-  latAccel: 17,            // max cornering acceleration on asphalt (m/s^2)
-  yawResponse: 9,          // how fast the car reaches the steered turn rate
-  sideGrip: 10,            // how fast sideways sliding is cancelled
-  driftSideGrip: 1.6,
-  driftYaw: 1.5,
+  latAccel: 12.5,          // max cornering acceleration on asphalt (m/s^2, ~1.25 g)
+  yawResponse: 6,          // how fast the car reaches the steered turn rate (lower = more weight)
+  sideGrip: 4.5,           // how fast sideways sliding is cancelled (lower = slidier)
+  driftSideGrip: 1.0,
+  driftYaw: 1.9,
   downforce: 2.4,
   airTorque: 3.2,
-  jumpVel: 6.8,
+  jumpVel: 6.2,
   comDrop: 0.32,           // tyre force application lifted toward CoM (anti-roll)
 };
 
@@ -82,6 +82,10 @@ export class VehiclePhysics {
   surface: Surface = 'asphalt';
   drifting = false;
   driftAmount = 0;
+  /** smoothed accelerations for visual body roll / pitch */
+  accelLat = 0;
+  accelLong = 0;
+  private prevVF = 0;
   upsideTimer = 0;
   waterTimer = 0;
   events: CarEvents = { landing: 0, impact: 0, padHit: false, checkpointWall: false };
@@ -292,8 +296,12 @@ export class VehiclePhysics {
       const grip = surfGrip / grounded;                  // surface multiplier (asphalt 1, ice 0.18)
       const latV = this.vel.dot(right);                  // + = sliding right
       const slipA = Math.abs(Math.atan2(latV, Math.abs(vF) + 1));
-      if (input.handbrake && speed > 10 && Math.abs(input.steer) > 0.1) this.drifting = true;
-      if (this.drifting && (slipA < 0.08 || speed < 7 || (!input.handbrake && input.throttle === 0 && slipA < 0.2))) this.drifting = false;
+      const steering = Math.abs(input.steer) > 0.1;
+      // ways into a drift: handbrake, a hard braking flick into a corner, or sliding far enough under power
+      if (input.handbrake && speed > 9 && steering) this.drifting = true;
+      if (input.brake > 0 && vF > 16 && Math.abs(input.steer) > 0.7) this.drifting = true;
+      if (slipA > 0.22 && speed > 11 && (input.throttle > 0 || input.brake > 0)) this.drifting = true;
+      if (this.drifting && (slipA < 0.07 || speed < 6 || (!input.handbrake && input.throttle === 0 && input.brake === 0 && slipA < 0.15))) this.drifting = false;
       this.driftAmount = this.drifting ? Math.min(1, slipA / 0.6) : 0;
 
       const yawRate = this.angVel.dot(up);
@@ -303,11 +311,26 @@ export class VehiclePhysics {
       targetYaw = THREE.MathUtils.clamp(targetYaw, -maxYaw, maxYaw);
       let sideGrip = T.sideGrip * grip;
       let yawResp = T.yawResponse * Math.min(1, 0.35 + grip);
+      // weight transfer: braking loads the front (sharper turn-in, lighter rear),
+      // throttle mid-corner unloads the front and lets the rear step out
+      if (steering && vF > 6) {
+        if (input.brake > 0) { yawResp *= 1.6; sideGrip *= 0.6; targetYaw *= 1.15; }
+        else if (input.throttle > 0 && speed > 12 && Math.abs(input.steer) > 0.5) { sideGrip *= 0.7; targetYaw *= 1.08; }
+      }
+      // grip fades a little at high speed, so fast corners slide more
+      sideGrip *= 1 - Math.min(0.35, speed / 100);
       if (this.drifting) {
         // drifting: steer controls the slide angle, counter-steer straightens out
         targetYaw = -input.steer * T.driftYaw * Math.min(1, speed / 15) * (vF >= 0 ? 1 : -1);
-        sideGrip = T.driftSideGrip * (0.5 + grip * 0.5) * (input.handbrake ? 0.7 : 1.4);
-        yawResp = 4;
+        sideGrip = T.driftSideGrip * (0.5 + grip * 0.5) * (input.handbrake ? 0.6 : input.throttle > 0 ? 1.0 : 1.8);
+        yawResp = 3.5;
+        // the drift angle settles where the steering asks (about 25-45 deg) instead of spinning round:
+        // past it the car stops rotating and the tyres bite harder
+        const angleLimit = 0.42 + 0.38 * Math.abs(input.steer);
+        if (slipA > angleLimit) {
+          targetYaw *= Math.max(0, 1 - (slipA - angleLimit) * 5);
+          sideGrip += (slipA - angleLimit) * 7;
+        }
         if (speed < T.topSpeed * 0.85) force.addScaledVector(fwd, Math.max(0, input.throttle) * T.mass * 1.2);
         this.boost = Math.min(1, this.boost + dt * 0.22 * this.driftAmount);
         this.stats.driftDistance += speed * dt;
@@ -324,11 +347,13 @@ export class VehiclePhysics {
       if (vF > 2) {
         // redirect rather than destroy: keep most of the speed through corners (never add any)
         const after = this.vel.length();
-        const keep = this.drifting ? 0.8 : 0.55;
+        const keep = this.drifting ? 0.8 : 0.4; // tyres scrub speed when the car slides
         const target = after + (before - after) * keep;
         if (after > 0.01) this.vel.multiplyScalar(target / after);
       }
       for (const wh of this.wheels) if (wh.grounded) wh.slip = Math.abs(latV) + (this.drifting ? 5 : 0);
+      this.accelLat += ((this.angVel.dot(up)) * vF - this.accelLat) * Math.min(1, dt * 8);
+      this.accelLong += ((vF - this.prevVF) / dt - this.accelLong) * Math.min(1, dt * 6);
       // jump
       if (input.jump && this.jumpCooldown <= 0 && grounded >= 2) {
         this.vel.addScaledVector(up, T.jumpVel);
@@ -354,6 +379,8 @@ export class VehiclePhysics {
       this.boost = Math.min(1, this.boost + dt * 0.08);
     }
     this.jumpCooldown -= dt;
+    this.prevVF = vF;
+    if (grounded === 0) { this.accelLat *= 0.95; this.accelLong *= 0.95; }
 
     // aerodynamic drag
     force.addScaledVector(this.vel, -0.35 * speed);

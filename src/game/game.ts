@@ -579,6 +579,11 @@ export class Game {
       pv.rotation.y = w.steer;
       car.spinners[i].rotation.x = w.spin;
     }
+    // body roll in corners and pitch under braking / acceleration (visual only)
+    const roll = THREE.MathUtils.clamp(this.phys.accelLat * 0.006, -0.07, 0.07);
+    const pitch = THREE.MathUtils.clamp(-this.phys.accelLong * 0.005, -0.05, 0.06);
+    car.body.rotation.z += (roll - car.body.rotation.z) * Math.min(1, dt * 10);
+    car.body.rotation.x += (pitch - car.body.rotation.x) * Math.min(1, dt * 10);
     // brake lights
     const inp = this.input.read();
     car.brakeMat.emissive.setHex(inp.brake > 0 || inp.handbrake ? 0xff2010 : 0x300000);
