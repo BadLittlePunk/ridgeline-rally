@@ -96,6 +96,7 @@ export class ChaseCamera {
     const a = t * 0.25;
     const p = new THREE.Vector3(center.x + Math.cos(a) * radius, 0, center.z + Math.sin(a) * radius);
     p.y = Math.max(center.y + height, this.world.height(p.x, p.z) + 1.5);
+    if (this.pos.distanceTo(p) > 60) { this.pos.copy(p); this.look.copy(center); } // first look at this map: no fly-in
     this.pos.lerp(p, 1 - Math.exp(-6 * dt));
     this.cam.position.copy(this.pos);
     this.look.lerp(center, 1 - Math.exp(-8 * dt));

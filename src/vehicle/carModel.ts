@@ -1,8 +1,11 @@
 // Original low-poly compact car model: a small boxy 80s-style hatchback and variants.
 // All bodies share identical physics; only looks differ.
 import * as THREE from 'three';
+import { shopCar, ShopBody, WheelLook } from './shopCars';
 
-export type BodyKind = 'hatch' | 'wagon' | 'pickup' | 'van' | 'coupe';
+export type StandardBody = 'hatch' | 'wagon' | 'pickup' | 'van' | 'coupe';
+export type BodyKind = StandardBody | ShopBody;
+const STANDARD: string[] = ['hatch', 'wagon', 'pickup', 'van', 'coupe'];
 export type WheelStyle = 'classic' | 'sport' | 'offroad' | 'steelie';
 export type Accessory = 'none' | 'roofrack' | 'spoiler' | 'roofbox' | 'flag' | 'bullbar' | 'lightbar';
 export type Stripe = 'none' | 'side' | 'racing' | 'twotone';
@@ -55,9 +58,18 @@ export interface CarMeshes {
   paintMats: THREE.MeshLambertMaterial[];
   brakeMat: THREE.MeshLambertMaterial;
   allMats: THREE.Material[];
+  /** per-wheel height offset so oversized wheels still sit on the ground */
+  wheelLift: number[];
+  /** animated parts (turrets, lights, flames); t in seconds */
+  anim(t: number): void;
 }
 
-export function buildCar(look: CarLook, opts: { ghost?: boolean; ghostColor?: number } = {}): CarMeshes {
+export function buildCar(given: Partial<CarLook> | undefined, opts: { ghost?: boolean; ghostColor?: number } = {}): CarMeshes {
+  // looks also arrive from other players and saved runs: fall back safely on anything unknown
+  const look: CarLook = { ...DEFAULT_LOOK, ...(given ?? {}) };
+  const shop = shopCar(look.body);
+  if (!shop && !STANDARD.includes(look.body)) look.body = 'hatch';
+  const anims: ((t: number) => void)[] = [];
   const root = new THREE.Group();
   const body = new THREE.Group();
   root.add(body);
@@ -76,6 +88,8 @@ export function buildCar(look: CarLook, opts: { ghost?: boolean; ghostColor?: nu
   const brake = M(0xd8382f, { emissive: 0x300000 });
   const interior = M(0x34363d);
 
+  if (shop) shop.build({ body, paint, brake, M, extrude: extrudeSide, anim: f => anims.push(f) });
+  else {
   const W = 1.66;
   const lower = (len: number): [number, number][] => [
     [len / 2, -0.12], [len / 2 + 0.06, 0.18], [len / 2 - 0.05, 0.4], [len / 2 - 0.9, 0.5],
@@ -221,16 +235,23 @@ export function buildCar(look: CarLook, opts: { ghost?: boolean; ghostColor?: nu
     }
   }
 
+  }
+
   // wheels
-  const wheels: THREE.Group[] = [], spinners: THREE.Group[] = [];
+  const wl: WheelLook = shop?.wheels ?? {};
+  const wheels: THREE.Group[] = [], spinners: THREE.Group[] = [], wheelLift: number[] = [];
   const r = look.wheels === 'offroad' ? WHEEL_RADIUS * 1.08 : WHEEL_RADIUS;
   const tyreW = look.wheels === 'offroad' ? 0.34 : 0.26;
   const tyreG = new THREE.CylinderGeometry(r, r, tyreW, 12); tyreG.rotateZ(Math.PI / 2);
   for (let i = 0; i < 4; i++) {
     const pivot = new THREE.Group();
     const [x, y, z] = WHEEL_POS[i];
-    pivot.position.set(x, y, z);
+    const scale = (i < 2 ? wl.front : wl.rear) ?? 1;
+    wheelLift.push(WHEEL_RADIUS * (scale - 1));
+    pivot.position.set(x + Math.sign(x) * (wl.out ?? 0), y + wheelLift[i], z);
+    pivot.visible = !wl.hidden;
     const spin = new THREE.Group();
+    spin.scale.set(wl.width ?? 1, scale, scale);
     pivot.add(spin);
     const tyre = new THREE.Mesh(tyreG, black);
     tyre.castShadow = true;
@@ -259,7 +280,7 @@ export function buildCar(look: CarLook, opts: { ghost?: boolean; ghostColor?: nu
     for (const m of allMats) { (m as THREE.MeshLambertMaterial).transparent = true; (m as THREE.MeshLambertMaterial).opacity = 0.38; m.depthWrite = false; }
     root.traverse(o => { (o as THREE.Mesh).castShadow = false; });
   }
-  return { root, body, wheels, spinners, paintMats: [paint], brakeMat: brake, allMats };
+  return { root, body, wheels, spinners, paintMats: [paint], brakeMat: brake, allMats, wheelLift, anim: t => { for (const f of anims) f(t); } };
 }
 
 export function disposeCar(c: CarMeshes) {

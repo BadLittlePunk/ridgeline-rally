@@ -215,3 +215,29 @@ body.photo #hud, body.photo #pause, body.photo #results, body.photo #toasts { di
 body.photo-clean #photoBar { opacity: 0.25; }
 body.photo-clean #photoBar:hover { opacity: 1; }
 .class-card { grid-column: span 2; text-align: left; }
+
+/* shop and money */
+.cash-pill { background: #2f7d46; color: #fff; font-weight: 900; border-radius: 99px; padding: 2px 10px; font-size: 14px; font-variant-numeric: tabular-nums; }
+.shop-btn { display: flex; justify-content: center; align-items: center; gap: 10px; padding: 8px 14px; flex: none; }
+#shop.screen { background: none; justify-content: flex-end; padding-right: 4vw; }
+.shop-panel { width: 430px; max-height: 92vh; display: flex; flex-direction: column; gap: 8px; }
+.shop-panel .modal-head { gap: 10px; margin-bottom: 0; }
+.shop-panel .modal-head h2 { flex: 1; }
+.shop-list { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; overflow-y: auto; min-height: 120px; padding: 2px; }
+.sitem { border: 2px solid var(--edge); background: #fffaf2; border-radius: 12px; padding: 9px 10px; cursor: pointer; font: inherit; font-weight: 800; color: var(--ink); text-align: left; display: flex; flex-direction: column; gap: 2px; }
+.sitem:hover { background: #fff; }
+.sitem.on { border-color: var(--coral); background: #ffe9df; }
+.sitem small { font-weight: 900; color: #2f7d46; }
+.sitem.poor small { color: #a4533f; }
+.sitem.have small { color: var(--muted); }
+.shop-foot { display: flex; gap: 10px; align-items: center; border-top: 2px solid var(--edge); padding-top: 10px; }
+.shop-desc { flex: 1; display: flex; flex-direction: column; font-size: 13px; color: var(--muted); font-weight: 700; }
+.shop-desc b { font-size: 18px; color: var(--ink); }
+.shop-foot .btn.big { flex: none; font-size: 17px; padding: 12px 16px; }
+.cash-pops { position: absolute; left: 50%; top: 160px; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.cash-pops div { background: #2f7d46; color: #fff; font-weight: 900; border-radius: 99px; padding: 3px 14px; animation: cashpop 1.6s forwards; }
+@keyframes cashpop { 0% { transform: scale(0.5); opacity: 0; } 12% { transform: scale(1.1); opacity: 1; } 75% { opacity: 1; } 100% { transform: translateY(-24px); opacity: 0; } }
+.res-cash { font-weight: 900; color: #2f7d46; }
+@media (max-height: 760px) { .keys-hint { display: none; } .menu-panel { gap: 7px; } .menu-panel .btn.big { font-size: 20px; padding: 10px; } .daily-card { padding: 8px; } }
+@media (pointer: coarse) { #shop.screen { justify-content: center; align-items: flex-end; padding: 0; } .shop-panel { width: 96vw; max-height: 56vh; } }
+@media (prefers-reduced-motion: reduce) { .cash-pops div { animation: none; } }

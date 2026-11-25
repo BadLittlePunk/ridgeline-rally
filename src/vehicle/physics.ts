@@ -220,15 +220,17 @@ export class VehiclePhysics {
       const maxLen = T.restLength + WHEEL_RADIUS + 0.25;
       let t = maxLen * 0.6;
       let hit = false;
-      let gh = w.ground(mount.x, mount.z, mount.y);
+      let gh!: ReturnType<World['ground']>;
       for (let it = 0; it < 3; it++) {
         const px = mount.x - up.x * t, py = mount.y - up.y * t, pz = mount.z - up.z * t;
-        gh = w.ground(px, pz, py + 0.5);
+        gh = w.ground(px, pz, py + 0.5, undefined, false);
         const diff = py - gh.h;               // >0 means above ground
-        const along = Math.max(0.3, up.y * (gh.ny));
+        const along = Math.max(0.3, up.y);
         t += diff / along;
         if (t < 0) { t = 0; break; }
       }
+      // full query (slope + surface) once, at the contact point
+      gh = w.ground(mount.x - up.x * t, mount.z - up.z * t, mount.y - up.y * t + 0.5);
       const dist = t;
       wh.prevCompression = wh.compression;
       if (dist < T.restLength + WHEEL_RADIUS && up.y > 0.1) {
@@ -458,9 +460,10 @@ export class VehiclePhysics {
     ];
     for (const [x, y, z] of pts) {
       const p = _v4.set(x, y, z).applyQuaternion(this.quat).add(this.pos);
-      const g = this.world.ground(p.x, p.z, p.y + 1.5);
+      let g = this.world.ground(p.x, p.z, p.y + 1.5, undefined, false);
       const pen = g.h - p.y;
       if (pen <= 0) continue;
+      g = this.world.ground(p.x, p.z, p.y + 1.5);
       const n = new THREE.Vector3(g.nx, g.ny, g.nz);
       this.pos.addScaledVector(n, pen * n.y * 0.9);
       const point = p.clone();

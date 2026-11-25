@@ -2,6 +2,7 @@
 import { CarLook, DEFAULT_LOOK, BodyKind, WheelStyle, Accessory, Stripe, Sticker } from '../vehicle/carModel';
 import type { CarClass } from '../vehicle/physics';
 import { levelOf } from './features';
+import { shopCar, ShopBody } from '../vehicle/shopCars';
 import type { RunData } from './ghost';
 
 export interface Settings {
@@ -32,6 +33,8 @@ export interface Profile {
   tutorialDone: boolean;
   bestDrift: number;
   weeklies: string[];
+  cash: number;
+  owned: ShopBody[];                  // cars bought in the shop
 }
 
 export interface Record_ { best: number; splits: number[]; date: string; }
@@ -52,7 +55,7 @@ export const store = {
     id: crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2),
     name: randomName(), look: { ...DEFAULT_LOOK }, achievements: {},
     stats: { races: 0, finishes: 0, dailies: [], driftDistance: 0, maxAir: 0, boosts: 0, biomes: [], shortcuts: 0, crashes: 0, multiFinishes: 0, ghostsBeaten: 0 },
-    friends: [], xp: 0, carClass: 'rally', club: '', medals: {}, coins: {}, tutorialDone: false, bestDrift: 0, weeklies: [],
+    friends: [], xp: 0, carClass: 'rally', club: '', medals: {}, coins: {}, tutorialDone: false, bestDrift: 0, weeklies: [], cash: 0, owned: [],
   }),
   saveSettings() { save('settings', this.settings); },
   saveProfile() { save('profile', this.profile); },
@@ -75,7 +78,9 @@ store.profile.stats = { ...{ races: 0, finishes: 0, dailies: [], driftDistance: 
 store.profile.friends ??= [];
 store.profile.xp ??= 0; store.profile.carClass ??= 'rally'; store.profile.club ??= ''; store.profile.medals ??= {};
 store.profile.coins ??= {}; store.profile.tutorialDone ??= false; store.profile.bestDrift ??= 0; store.profile.weeklies ??= [];
+store.profile.cash ??= 0; store.profile.owned ??= [];
 store.profile.look = { ...DEFAULT_LOOK, ...store.profile.look };
+if (shopCar(store.profile.look.body) && !store.profile.owned.includes(store.profile.look.body as ShopBody)) store.profile.look.body = 'hatch';
 store.saveProfile();
 
 // ------------------------------------------------------------------ achievements
@@ -144,6 +149,22 @@ export const CLASS_REQ: Record<CarClass, string | undefined> = { rally: undefine
 /** req is an achievement id or 'lvl:N' */
 export const isUnlocked = (req?: string) => !req || (req.startsWith('lvl:') ? levelOf(store.profile.xp) >= +req.slice(4) : !!store.profile.achievements[req]);
 export const reqLabel = (req: string | undefined, achName: (id: string) => string) => !req ? '' : req.startsWith('lvl:') ? `Reach level ${req.slice(4)}` : achName(req);
+
+/** Add in-game money. */
+export function addCash(n: number) {
+  store.profile.cash += Math.max(0, Math.round(n));
+  store.saveProfile();
+}
+
+/** Buy a shop car if affordable and not already owned. */
+export function buyCar(id: ShopBody): boolean {
+  const car = shopCar(id), p = store.profile;
+  if (!car || p.owned.includes(id) || p.cash < car.price) return false;
+  p.cash -= car.price;
+  p.owned.push(id);
+  store.saveProfile();
+  return true;
+}
 
 /** Award XP; returns levels gained. */
 export function addXp(n: number): number {

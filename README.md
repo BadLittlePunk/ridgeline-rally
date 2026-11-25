@@ -96,4 +96,5 @@ Free services sleep after a quiet spell, so the first visit afterwards takes abo
 - **Social**: friends, club tags with club standings on leaderboards, and ⚔ challenge links that let a friend race your ghost.
 - **Photo mode**: from the pause menu. Free camera, filters, saves a PNG.
 - **Tutorial**: Driving School teaches drifting, boosting, jumping and recovery.
+- **Car Shop**: earn cash from drifts, finished runs, medals and coins; buy 16 cosmetic cars (tank, rally car, monster truck, saucer...). Same hitbox and physics for all.
 - **Music**: procedural background music. Volume is in Settings.

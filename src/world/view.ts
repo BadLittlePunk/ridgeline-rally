@@ -303,9 +303,9 @@ export class WorldView {
         let h: number;
         let nr: NearestRoad | null = null;
         if (inner) {
-          const base = w.baseHeight(x, z);
+          h = w.height(x, z, true);
           const r = w.nearestRoad(x, z, 34);
-          if (r.found) { h = w.carve(base, r, true); nr = { ...r }; } else h = base;
+          if (r.found) nr = { ...r };
         } else {
           h = w.baseHeight(x, z);
           if (Math.abs(x) < holeHalf && Math.abs(z) < holeHalf) h -= 60;
@@ -424,7 +424,14 @@ export class WorldView {
       const dropS = p.bridge > 0.3 ? 0 : 0.16;
       const pts: [number, number, THREE.Color][] = [[-sw, -dropS, verge], [-p.w, 0, c], [0, 0.04, c], [p.w, 0, c], [sw, -dropS, verge]];
       for (const [off, dy, cc] of pts) {
-        pos.push(p.x + nx * off, p.y + lift + dy + Math.max(-p.w, Math.min(p.w, off)) * p.bank, p.z + nz * off);
+        const vx = p.x + nx * off, vz = p.z + nz * off;
+        let vy = p.y + lift + dy + Math.max(-p.w, Math.min(p.w, off)) * p.bank;
+        if (road.kind === 'shortcut' && p.bridge < 0.3) {
+          // trails lie on the blended ground and tuck under the main road where they meet
+          const m = w.nearestRoad(vx, vz, 12, undefined, undefined, 1);
+          vy = w.height(vx, vz) + (m.found && m.dist < m.w + 0.5 ? -0.12 : lift + dy);
+        }
+        pos.push(vx, vy, vz);
         col.push(cc.r, cc.g, cc.b);
       }
     }
@@ -483,6 +490,7 @@ export class WorldView {
       const a = s[i - 3], c = s[i + 3];
       const cross = a.tx * c.tz - a.tz * c.tx;
       if (Math.abs(cross) < 0.12 || s[i].bridge > 0.3 || s[i].tunnel) continue;
+      if (this.world.roads.some(r => r.kind === 'shortcut' && (Math.abs(i - r.joinA) < 12 || Math.abs(i - r.joinB) < 12))) continue; // keep turn-offs open
       // kerb on the inside of the corner
       const side = cross > 0 ? 1 : -1;
       for (const q of [s[i], s[i + 1]]) {
@@ -812,9 +820,9 @@ export class WorldView {
       const thresh = b.id === 'forest' ? -0.25 : 0.05;
       if (cluster < thresh) return;
       const r = w.nearestRoad(x, z, 34, nr);
-      if (r.found && r.dist < r.w + 4.5) return;
+      if (r.found && r.dist < r.w + (r.road > 0 ? 6.5 : 4.5)) return; // extra room beside narrow trails
       if (Math.hypot(x - start.x, z - start.z) < 25) return;
-      const h = r.found ? w.carve(w.baseHeight(x, z), r, true) : w.baseHeight(x, z);
+      const h = w.height(x, z, true);
       if (h < b.waterLevel + 1.2) return;
       const hx = w.baseHeight(x + 3, z) - w.baseHeight(x - 3, z), hz = w.baseHeight(x, z + 3) - w.baseHeight(x, z - 3);
       if (Math.hypot(hx, hz) / 6 > 0.75) return;
@@ -866,7 +874,7 @@ export class WorldView {
       const r = w.nearestRoad(x, z, 34, nr);
       const s = big ? rng.range(6, 16) : rng.range(0.6, 2.4);
       if (r.found && r.dist < r.w + 3 + s) continue;
-      const h = r.found ? w.carve(w.baseHeight(x, z), r, true) : w.baseHeight(x, z);
+      const h = w.height(x, z, true);
       rocks.push({ x, y: h - s * 0.3, z, s, r: rng.range(0, 6.28), c: 0 });
       this.colliders.add({ x, z, r: s * 0.85, top: h + s * 0.8, bottom: h - 3, kind: 'rock' });
     }
@@ -913,7 +921,7 @@ export class WorldView {
         const r = w.nearestRoad(x, z, 34, nr);
         if (r.found && r.dist < r.w + 1.2) continue;
         if (r.found && r.tunnel) continue;
-        const h = r.found ? w.carve(w.baseHeight(x, z), r, true) : w.baseHeight(x, z);
+        const h = w.height(x, z, true);
         if (h < b.waterLevel + 0.6) continue;
         (rng.chance(b.id === 'desert' ? 0.02 : 0.12) ? flowers : tufts).push({ x, y: h - 0.05, z, s: rng.range(0.7, 1.5), r: rng.range(0, 6.28), c: rng.int(0, 3) });
       }

@@ -12,7 +12,7 @@ import { Input } from './input';
 import { GameAudio } from './audio';
 import { Particles, SkidMarks } from './effects';
 import { Recorder, GhostCar, RunData, samplePose } from './ghost';
-import { store, checkAchievements, Achievement, addXp } from './storage';
+import { store, checkAchievements, Achievement, addXp, addCash } from './storage';
 import { DriftScorer, medalFor, TUTORIAL_TIPS } from './features';
 import { levelOf } from './features';
 import { net, hub, Multiplayer, RoomInfo } from './net';
@@ -63,6 +63,7 @@ class RemoteCar {
     this.meshes.root.position.lerpVectors(a.p, b.p, f);
     this.meshes.root.quaternion.slerpQuaternions(a.q, b.q, Math.min(1, f));
     for (const sp of this.meshes.spinners) sp.rotation.x += 0.3;
+    this.meshes.anim(performance.now() / 1000);
   }
   dispose(scene: THREE.Object3D) { scene.remove(this.meshes.root); disposeCar(this.meshes); }
 }
@@ -76,12 +77,14 @@ export interface UIHooks {
   room(r: RoomInfo | null): void;
   mpFinish(name: string, time: number): void;
   hint(text: string | null): void;
+  cash(amount: number, why: string): void;
   driftEvent(e: { kind: 'bank' | 'lost' | 'combo'; value: number }): void;
   chat(name: string, text: string, emote?: boolean): void;
 }
 
 export interface FinishInfo {
   time: number; pb: number | null; newPB: boolean; rank: number | null; total: number; wr: number | null; submitted: boolean;
+  cash: { finish: number; medal: number; drift: number };
   medal: number; medals: { author: number; gold: number; silver: number; bronze: number }; xp: number; levelUp: number;
   drift: { score: number; rank: number | null; total: number; best: number | null; pb: number } | null;
 }
@@ -113,6 +116,15 @@ export class Game {
   ghostVisible = store.settings.showGhost;
   customGhost: { seed: string; id: string; ghostSeed?: string } | null = null;
   drift = new DriftScorer();
+  /** money earned from drifts this run (capped) */
+  private driftCash = 0;
+  private payDrift(points: number) {
+    const pay = Math.min(500 - this.driftCash, Math.floor(points / 20));
+    if (pay <= 0) return;
+    this.driftCash += pay;
+    addCash(pay);
+    this.ui.cash(pay, 'Drift');
+  }
   /** coins collected on this map (permanent, by map seed) */
   coinsGot = new Set<number>();
   hubTrackId: string | null = null;
@@ -249,11 +261,12 @@ export class Game {
     if (this.replay) { this.replay.car.dispose(this.scene); this.replay = null; }
   }
 
-  rebuildCar() {
+  /** preview: show a look (e.g. in the shop) without wearing it */
+  rebuildCar(preview?: CarLook) {
     if (this.car) { this.scene.remove(this.car.root); disposeCar(this.car); }
-    this.car = buildCar(store.profile.look);
+    this.car = buildCar(preview ?? store.profile.look);
     this.scene.add(this.car.root);
-    this.mp.send({ t: 'look', look: store.profile.look, name: store.profile.name });
+    if (!preview) this.mp.send({ t: 'look', look: store.profile.look, name: store.profile.name });
   }
 
   async loadGhost() {
@@ -308,6 +321,7 @@ export class Game {
     this.phys.stats = { driftDistance: 0, maxAir: 0, boosts: 0 };
     this.phys.boost = 0.5;
     this.drift.reset();
+    this.driftCash = 0;
     this.ui?.hint(this.mode === 'tutorial' ? TUTORIAL_TIPS[0] : null);
     this.view?.setGateState(0);
     this.chase?.snap();
@@ -404,10 +418,19 @@ export class Game {
     const medal = this.mode === 'drift' || this.mode === 'multi' ? 0 : medalFor(time, medals);
     if (medal > (p.medals[key] ?? 0)) p.medals[key] = medal;
 
+    // money: the last drift chain, the finish (longer maps pay more) and the medal
+    this.drift.lastEvent = null;
+    this.drift.bank();
+    const lastDrift = this.drift.lastEvent as { value: number } | null;
+    if (lastDrift) this.payDrift(lastDrift.value);
+    const cash = { finish: Math.round(60 + this.world!.roads[0].length / 12), medal: [0, 50, 100, 200, 350][medal], drift: this.driftCash };
+    if (this.mode === 'daily' || this.mode === 'past') cash.finish += 75;
+    if (this.mode === 'weekly') cash.finish += 200;
+    addCash(cash.finish + cash.medal);
+
     // drift score
     let drift: FinishInfo['drift'] = null;
     if (this.mode === 'drift') {
-      this.drift.bank();
       const score = this.drift.score;
       p.bestDrift = Math.max(p.bestDrift, score);
       const prevBest = store.record(key)?.best ?? 0;
@@ -427,7 +450,7 @@ export class Game {
     for (const a of checkAchievements()) this.ui.toast('🏅 ' + a.name, a.desc + ' — new garage item unlocked!');
     if (levelUp > 0) this.ui.toast(`⭐ Level ${levelOf(p.xp)}!`, 'New cosmetics may be unlocked in the Garage');
 
-    if (drift) { this.ui.finished({ time, pb: null, newPB: drift.score >= drift.pb, rank: drift.rank, total: drift.total, wr: null, submitted: true, medal, medals, xp, levelUp, drift }); return; }
+    if (drift) { this.ui.finished({ time, pb: null, newPB: drift.score >= drift.pb, rank: drift.rank, total: drift.total, wr: null, submitted: true, cash, medal, medals, xp, levelUp, drift }); return; }
 
     const rec = store.record(key);
     const newPB = !rec || time < rec.best;
@@ -441,7 +464,7 @@ export class Game {
       const res = await net.submit(newPB ? run : { ...run, time: pb, frames: store.ghost(key)?.frames ?? run.frames, splits: rec?.splits ?? run.splits });
       rank = res.rank; total = res.total; wr = res.wr; submitted = true;
     }
-    this.ui.finished({ time, pb, newPB, rank, total, wr, submitted, medal, medals, xp, levelUp, drift: null });
+    this.ui.finished({ time, pb, newPB, rank, total, wr, submitted, cash, medal, medals, xp, levelUp, drift: null });
   }
 
   /** Link that loads this map with my ghost to beat. */
@@ -567,9 +590,11 @@ export class Game {
         if (this.state === 'racing') {
           this.raceTime += PHYS_DT * 1000;
           this.recorder.push(this.raceTime / 1000, this.phys.pos, this.phys.quat, this.phys.steer, PHYS_DT);
-          if (this.mode === 'drift') {
-            this.drift.update(PHYS_DT, this.phys, this.phys.events.impact);
-            if (this.drift.lastEvent) this.ui.driftEvent(this.drift.lastEvent);
+          this.drift.update(PHYS_DT, this.phys, this.phys.events.impact);
+          const de = this.drift.lastEvent;
+          if (de) {
+            if (de.kind === 'bank') this.payDrift(de.value);
+            if (this.mode === 'drift') this.ui.driftEvent(de);
           }
           this.checkCheckpoint();
           if (this.state !== 'racing') break;
@@ -600,6 +625,7 @@ export class Game {
     this.car.root.position.copy(rp);
     this.car.root.quaternion.copy(rq);
     this.updateWheels(dt);
+    this.car.anim(this.time);
 
     // ghost
     if (this.ghost) {
@@ -609,11 +635,14 @@ export class Game {
     }
     for (const rc of this.remotes.values()) rc.update();
 
-    // camera
+    // camera (in the garage and shop, slide the view so the side panel doesn't cover the car)
+    const vw = window.innerWidth, vh = window.innerHeight;
+    if (st === 'garage' && vw > 700) this.camera.setViewOffset(vw, vh, Math.min(260, vw * 0.27), 0, vw, vh);
+    else if (this.camera.view?.enabled) this.camera.clearViewOffset();
     if (st === 'menu') {
       this.chase.orbit(dt, new THREE.Vector3(rp.x, rp.y + 0.8, rp.z), this.time, 9, 2.5);
     } else if (st === 'garage') {
-      this.chase.orbit(dt, new THREE.Vector3(rp.x, rp.y + 0.6, rp.z), this.time * 1.6, 6.5, 1.6);
+      this.chase.orbit(dt, new THREE.Vector3(rp.x, rp.y + 0.6, rp.z), this.time * 1.6, 7.2, 1.9);
     } else if (st === 'replay' && this.replay) {
       this.updateReplay(dt);
     } else {
@@ -650,6 +679,8 @@ export class Game {
         store.profile.coins[this.seed] = [...this.coinsGot];
         this.audio.coin();
         addXp(20);
+        addCash(25);
+        this.ui.cash(25, 'Coin');
         this.ui.toast(`🪙 Coin ${this.coinsGot.size}/${w.coins.length}`, this.coinsGot.size === w.coins.length ? 'All coins found on this map!' : '+20 XP');
         for (const a of checkAchievements()) this.ui.toast('🏅 ' + a.name, a.desc);
       }
@@ -680,7 +711,7 @@ export class Game {
     for (let i = 0; i < 4; i++) {
       const w = this.phys.wheels[i];
       const pv = car.wheels[i];
-      const targetY = WHEEL_POS[i][1] + 0.4 - (this.phys.T.restLength - w.compression);
+      const targetY = WHEEL_POS[i][1] + 0.4 - (this.phys.T.restLength - w.compression) + car.wheelLift[i];
       pv.position.y += (targetY - pv.position.y) * Math.min(1, dt * 30);
       pv.rotation.y = w.steer;
       car.spinners[i].rotation.x = w.spin;

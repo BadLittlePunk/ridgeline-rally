@@ -41,6 +41,7 @@
         <button class="btn accent" data-act="play-weekly">🏔 Weekly Challenge</button>
         <button class="btn accent" data-act="play-drift">💨 Drift Mode</button>
       </div>
+      <button class="btn accent shop-btn" data-act="open-shop">🛒 Car Shop <span class="cash-pill" id="menuCash">$0</span></button>
       <div class="menu-grid">
         <button class="btn" data-act="practice">Practice</button>
         <button class="btn" data-act="random">Random Map</button>
@@ -74,6 +75,19 @@
   </div>
 
   <!-- garage -->
+  <!-- shop -->
+  <div id="shop" class="screen hidden">
+    <div class="panel shop-panel">
+      <div class="modal-head"><h2>Car Shop</h2><span class="cash-pill" id="shopCash">$0</span><button class="icon-btn" data-act="close-shop">✕</button></div>
+      <div id="shopList" class="shop-list"></div>
+      <div class="shop-foot">
+        <div class="shop-desc"><b id="shopName"></b><span id="shopDesc"></span></div>
+        <button class="btn primary big" id="shopBuy">Buy</button>
+      </div>
+      <div class="note">Earn money by drifting, finishing runs, winning medals and finding coins. Every car drives and collides exactly the same.</div>
+    </div>
+  </div>
+
   <div id="garage" class="screen hidden">
     <div class="panel garage-panel">
       <div class="modal-head"><h2>Garage</h2><button class="icon-btn" data-act="close-garage">✕</button></div>
@@ -96,6 +110,7 @@
     <div class="hud-ghost" id="hudGhost"></div>
     <div class="hud-drift hidden" id="hudDrift"><div class="hud-label">DRIFT SCORE</div><b id="driftScore">0</b><div id="driftChain"></div></div>
     <div class="hud-hint hidden" id="hudHint"></div>
+    <div class="cash-pops" id="cashPops"></div>
     <div id="chatLog" class="chat-log hidden"></div>
     <div class="hud-delta" id="hudDelta"></div>
     <div class="hud-center" id="hudCenter"></div>
@@ -105,6 +120,7 @@
         <div class="cp-row"><div class="cp-pips" id="cpPips"></div><b id="cpCount">0/0</b></div>
         <div class="hud-label">NEXT</div><b id="cpDist">— m</b>
         <div class="hud-label" style="margin-top:6px">COINS</div><b id="hudCoins">0/0</b>
+        <div class="hud-label" style="margin-top:6px">CASH</div><b id="hudCash">$0</b>
       </div>
     </div>
     <div class="hud-br">
@@ -171,6 +187,7 @@
         <div><span>Gap to record</span><b id="resGap">—</b></div>
       </div>
       <div id="resMedal" class="res-medal"></div>
+      <div id="resCash" class="res-cash"></div>
       <div id="resXp" class="res-xp"></div>
       <div id="resRate" class="res-rate hidden"></div>
       <div id="resMulti" class="res-multi hidden"></div>

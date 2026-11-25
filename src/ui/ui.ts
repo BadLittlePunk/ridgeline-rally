@@ -4,7 +4,10 @@ import { store, ACHIEVEMENTS, BODIES, WHEELS, TRAILS, ACCESSORIES, PAINTS, isUnl
 import { net, hub, RoomInfo, BoardEntry, HubTrack } from '../game/net';
 import type { FinishInfo } from '../game/game';
 import { MEDAL_ICON, levelOf, xpForLevel, weeklySeed, weekKey, TUTORIAL_TRACK } from '../game/features';
-import { STRIPES, STICKERS, CLASS_REQ, reqLabel } from '../game/storage';
+import { STRIPES, STICKERS, CLASS_REQ, reqLabel, buyCar } from '../game/storage';
+import { SHOP_CARS, ShopBody, shopCar } from '../vehicle/shopCars';
+
+const money = (n: number) => '$' + Math.round(n).toLocaleString();
 import { CAR_CLASSES, CarClass } from '../vehicle/physics';
 import type { PhotoMode } from '../game/photo';
 import type { TrackEditor } from '../editor/editor';
@@ -14,7 +17,9 @@ const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getEleme
 const esc = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 
 export class UI {
-  private screens = ['menu', 'modal', 'garage', 'hud', 'pause', 'results', 'replayBar', 'lobby', 'loading', 'editor'];
+  private screens = ['menu', 'modal', 'garage', 'hud', 'pause', 'results', 'replayBar', 'lobby', 'loading', 'editor', 'shop'];
+  private shopOpen = false;
+  private shopSel: ShopBody = 'rally';
   editor!: TrackEditor;
   photo!: PhotoMode;
   private rated = new Set<string>();
@@ -31,6 +36,12 @@ export class UI {
       toast: (t, s) => this.toast(t, s),
       delta: ms => this.showDelta(ms),
       room: r => this.renderRoom(r),
+      cash: (n, why) => {
+        const d = document.createElement('div');
+        d.textContent = `${why} +${money(n)}`;
+        $('cashPops').appendChild(d);
+        setTimeout(() => d.remove(), 1600);
+      },
       hint: t => { const el = $('hudHint'); el.classList.toggle('hidden', !t); if (t) el.textContent = t; },
       driftEvent: e => {
         if (e.kind === 'bank') this.toast(`💨 +${e.value.toLocaleString()}`, 'Drift banked');
@@ -72,7 +83,7 @@ export class UI {
     switch (s) {
       case 'loading': this.show('loading'); break;
       case 'menu': this.show('menu'); this.refreshMenu(); break;
-      case 'garage': this.show('garage'); this.renderGarage(); break;
+      case 'garage': if (this.shopOpen) { this.show('shop'); this.renderShop(); } else { this.show('garage'); this.renderGarage(); } break;
       case 'ready': case 'racing': case 'countdown':
         this.show('hud', ...(g.mode === 'multi' && s !== 'racing' ? ['lobby'] : []));
         break;
@@ -121,7 +132,9 @@ export class UI {
       case 'open-board': this.openBoard(g.world ? g.recSeed : dailySeed(todayKey())); break;
       case 'open-multi': this.openMulti(); break;
       case 'open-settings': this.openSettings(); break;
-      case 'open-garage': g.setState('garage'); break;
+      case 'open-garage': this.shopOpen = false; g.setState('garage'); break;
+      case 'open-shop': this.shopOpen = true; g.setState('garage'); break;
+      case 'close-shop': this.shopOpen = false; g.rebuildCar(); g.setState('menu'); break;
       case 'open-builder': if (g.mode === 'multi') { g.mp.leave(); g.clearRemotes(); } await this.editor.open(); break;
       case 'open-tracks': this.openTracks(); break;
       case 'open-hub': this.openHub(); break;
@@ -199,6 +212,7 @@ export class UI {
     $('dailyNo').textContent = '#' + dailyNumber(d);
     $('dailyBiome').textContent = biomeForSeed(seed).name;
     $('profileName').textContent = store.profile.name;
+    $('menuCash').textContent = money(store.profile.cash);
     const rec = store.record(seed);
     $('dailyPB').textContent = fmtTime(rec?.best);
     $('dailyMedal').textContent = MEDAL_ICON[store.profile.medals[seed] ?? 0];
@@ -537,7 +551,7 @@ export class UI {
         + `<div class="label" style="grid-column:span 2">Stripe colour</div>` + PAINTS.map(c => `<div class="gitem ${c === look.color2 ? 'on' : ''}" data-k="color2" data-v="${c}" data-ok="true"><div class="swatch" style="height:26px;background:#${c.toString(16).padStart(6, '0')}"></div></div>`).join('')
         + `<div class="label" style="grid-column:span 2">Sticker</div>` + items(STICKERS, look.sticker ?? 'none', 'sticker')
         + `<div class="field" style="grid-column:span 2">Door number (blank for none)<input type="text" id="gNumber" maxlength="2" value="${(look.number ?? -1) >= 0 ? look.number : ''}" /></div>`; break;
-      case 'body': body.innerHTML = items(BODIES, look.body, 'body'); break;
+      case 'body': body.innerHTML = items([...BODIES, ...SHOP_CARS.filter(c => p.owned.includes(c.id)).map(c => ({ id: c.id, name: c.name }))], look.body, 'body'); break;
       case 'wheels': body.innerHTML = items(WHEELS, look.wheels, 'wheels'); break;
       case 'trail': body.innerHTML = items(TRAILS, look.trail, 'trail'); break;
       case 'accessory': body.innerHTML = items(ACCESSORIES, look.accessory, 'accessory'); break;
@@ -556,6 +570,36 @@ export class UI {
     const num = document.getElementById('gNumber') as HTMLInputElement | null;
     if (num) num.onchange = () => { const n = parseInt(num.value, 10); look.number = Number.isFinite(n) ? Math.max(0, Math.min(99, n)) : -1; store.saveProfile(); this.game.rebuildCar(); };
     $('garageNote').textContent = `Level ${levelOf(p.xp)} · ${p.xp} XP — cosmetics never change handling. Car classes drive differently and race on their own leaderboards.`;
+  }
+
+  // ------------------------------------------------------------------ shop
+  private renderShop() {
+    const g = this.game, p = store.profile;
+    const car = shopCar(this.shopSel)!;
+    g.rebuildCar({ ...p.look, body: car.id }); // 3D preview only; nothing is saved until bought
+    $('shopCash').textContent = money(p.cash);
+    const list = $('shopList'), top = list.scrollTop;
+    list.innerHTML = SHOP_CARS.map(c => {
+      const have = p.owned.includes(c.id);
+      return `<button class="sitem ${c.id === this.shopSel ? 'on' : ''} ${have ? 'have' : p.cash < c.price ? 'poor' : ''}" data-car="${c.id}">${c.name}<small>${have ? (p.look.body === c.id ? '✓ Driving' : 'Owned') : money(c.price)}</small></button>`;
+    }).join('');
+    list.scrollTop = top;
+    list.querySelectorAll<HTMLElement>('[data-car]').forEach(b => b.onclick = () => { this.shopSel = b.dataset.car as ShopBody; this.renderShop(); });
+    const owned = p.owned.includes(car.id), driving = p.look.body === car.id;
+    $('shopName').textContent = car.name;
+    $('shopDesc').textContent = car.desc + (car.paintable ? ' Takes your paint colour.' : '');
+    const buy = $<HTMLButtonElement>('shopBuy');
+    buy.disabled = driving || (!owned && p.cash < car.price);
+    buy.textContent = driving ? 'Driving' : owned ? 'Drive it' : p.cash < car.price ? `Need ${money(car.price - p.cash)}` : `Buy ${money(car.price)}`;
+    buy.onclick = () => {
+      const isNew = !p.owned.includes(car.id);
+      if (isNew && !buyCar(car.id)) return;
+      p.look.body = car.id;
+      store.saveProfile();
+      g.rebuildCar();
+      if (isNew) { g.audio.ensure(); g.audio.finish(); this.toast(`🎉 ${car.name} is yours!`, 'You are driving it now. Swap cars any time in the Garage.'); }
+      this.renderShop();
+    };
   }
 
   // ------------------------------------------------------------------ results
@@ -583,6 +627,10 @@ export class UI {
     const m = info.medals;
     $('resMedal').innerHTML = info.drift || !m.author ? '' : `<span class="big">${MEDAL_ICON[info.medal] || '—'}</span>`
       + [['🥉', m.bronze, 1], ['🥈', m.silver, 2], ['🥇', m.gold, 3], ['💎', m.author, 4]].map(([ic, t, lv]) => `<span class="${info.medal >= (lv as number) ? 'got' : ''}">${ic} ${fmtTime(t as number)}</span>`).join('');
+    const c = info.cash, parts = [`finish ${money(c.finish)}`];
+    if (c.medal) parts.push(`medal ${money(c.medal)}`);
+    if (c.drift) parts.push(`drifts ${money(c.drift)}`);
+    $('resCash').textContent = `+${money(c.finish + c.medal + c.drift)} (${parts.join(' · ')})`;
     $('resXp').textContent = `+${Math.round(info.xp)} XP · Level ${levelOf(store.profile.xp)}${info.levelUp ? ' ⭐ LEVEL UP!' : ''}`;
     const tid = g.mode === 'track' ? g.hubTrackId : null;
     $('resRate').classList.toggle('hidden', !tid);
@@ -635,6 +683,7 @@ export class UI {
       $('cpCount').textContent = `${h.cp}/${h.cpTotal}`;
       $('cpDist').textContent = `${Math.round(h.nextDist)} m`;
       $('hudCoins').textContent = `${h.coins.got}/${h.coins.total}`;
+      $('hudCash').textContent = money(store.profile.cash);
       if (h.drift) { $('driftScore').textContent = h.drift.score.toLocaleString(); $('driftChain').textContent = h.drift.chain > 0 ? `+${h.drift.chain.toLocaleString()}  x${h.drift.combo}` : ''; }
       if (lastCp !== h.cp + h.cpTotal * 100) {
         lastCp = h.cp + h.cpTotal * 100;

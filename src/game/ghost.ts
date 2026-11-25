@@ -82,6 +82,7 @@ export class GhostCar {
     this.meshes.root.quaternion.copy(this.quat);
     this.meshes.wheels[0].rotation.y = this.meshes.wheels[1].rotation.y = r.steer;
     for (const s of this.meshes.spinners) s.rotation.x += 0.3;
+    this.meshes.anim(t);
   }
 
   setVisible(v: boolean) { this.meshes.root.visible = v; }
