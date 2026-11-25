@@ -216,26 +216,37 @@ export class VehiclePhysics {
       const [lx, ly, lz] = WHEEL_POS[i];
       const mount = _v.set(lx, ly + 0.4, lz).applyQuaternion(this.quat).add(this.pos);
       const front = i < 2;
-      // raycast down along -up against the ground function (secant refinement)
-      const maxLen = T.restLength + WHEEL_RADIUS + 0.25;
-      let t = maxLen * 0.6;
+      // Cast down along -up, strictly within the wheel's reach: compare both ends with the ground and
+      // narrow in between. (Extrapolating past the reach could hit a distant hillside from mid-air.)
+      const reach = T.restLength + WHEEL_RADIUS;
+      const gap = (d: number) => { const py = mount.y - up.y * d; return py - w.ground(mount.x - up.x * d, mount.z - up.z * d, py + 0.5, undefined, false).h; };
       let hit = false;
-      let gh!: ReturnType<World['ground']>;
-      for (let it = 0; it < 3; it++) {
-        const px = mount.x - up.x * t, py = mount.y - up.y * t, pz = mount.z - up.z * t;
-        gh = w.ground(px, pz, py + 0.5, undefined, false);
-        const diff = py - gh.h;               // >0 means above ground
-        const along = Math.max(0.3, up.y);
-        t += diff / along;
-        if (t < 0) { t = 0; break; }
+      let t = reach;
+      if (up.y > 0.1) {
+        let hi = reach, gHi = gap(reach);
+        if (gHi < 0) {
+          let lo = 0, gLo = gap(0);
+          if (gLo <= 0) t = 0;
+          else {
+            for (let it = 0; it < 3; it++) {
+              t = lo + (hi - lo) * (gLo / (gLo - gHi));
+              const gt = gap(t);
+              if (Math.abs(gt) < 0.002) break;
+              if (gt > 0) { lo = t; gLo = gt; } else { hi = t; gHi = gt; }
+            }
+          }
+        }
       }
       // full query (slope + surface) once, at the contact point
-      gh = w.ground(mount.x - up.x * t, mount.z - up.z * t, mount.y - up.y * t + 0.5);
+      const gh = w.ground(mount.x - up.x * t, mount.z - up.z * t, mount.y - up.y * t + 0.5);
       const dist = t;
       wh.prevCompression = wh.compression;
       if (dist < T.restLength + WHEEL_RADIUS && up.y > 0.1) {
         hit = true;
         wh.compression = T.restLength + WHEEL_RADIUS - dist;
+        const mv = new THREE.Vector3().subVectors(mount, this.pos).cross(this.angVel).negate().add(this.vel);
+        const closing = Math.max(0, -(mv.x * gh.nx + mv.y * gh.ny + mv.z * gh.nz) / Math.max(0.3, up.x * gh.nx + up.y * gh.ny + up.z * gh.nz));
+        wh.compression = Math.min(wh.compression, wh.prevCompression + (closing + 2.5) * dt);
       } else {
         wh.compression = 0;
       }
@@ -446,7 +457,7 @@ export class VehiclePhysics {
       this.waterTimer += dt;
       if (this.waterTimer > 1.0) this.needsRecover = true;
     } else this.waterTimer = 0;
-    if (Math.abs(this.pos.x) > PLAY_HALF * 1.3 || Math.abs(this.pos.z) > PLAY_HALF * 1.3 || this.pos.y < wl - 30) this.needsRecover = true;
+    if (Math.abs(this.pos.x) > PLAY_HALF * 1.15 || Math.abs(this.pos.z) > PLAY_HALF * 1.15 || this.pos.y < wl - 30) this.needsRecover = true;
     // flipped car auto-recovery
     if (up.y < 0.2 && speed < 3) { this.upsideTimer += dt; if (this.upsideTimer > 2.0) this.needsRecover = true; } else this.upsideTimer = 0;
   }
@@ -458,6 +469,7 @@ export class VehiclePhysics {
       [0.7, 1.15, 0.5], [-0.7, 1.15, 0.5], [0.7, 1.15, -1.3], [-0.7, 1.15, -1.3],
       [0, 0.55, 2.1], [0, 0.55, -1.95],
     ];
+    let budget = 0.15; // metres of push-out allowed this step
     for (const [x, y, z] of pts) {
       const p = _v4.set(x, y, z).applyQuaternion(this.quat).add(this.pos);
       let g = this.world.ground(p.x, p.z, p.y + 1.5, undefined, false);
@@ -465,7 +477,9 @@ export class VehiclePhysics {
       if (pen <= 0) continue;
       g = this.world.ground(p.x, p.z, p.y + 1.5);
       const n = new THREE.Vector3(g.nx, g.ny, g.nz);
-      this.pos.addScaledVector(n, pen * n.y * 0.9);
+      const push = Math.min(budget, pen * n.y * 0.9);
+      budget -= push;
+      this.pos.addScaledVector(n, push);
       const point = p.clone();
       const r = new THREE.Vector3().subVectors(point, this.pos);
       const vp = new THREE.Vector3().crossVectors(this.angVel, r).add(this.vel);
@@ -498,7 +512,8 @@ export class VehiclePhysics {
         if (d >= minD || d < 1e-4) continue;
         const nx = dx / d, nz = dz / d;
         const pen = minD - d;
-        this.pos.x += nx * pen; this.pos.z += nz * pen;
+        const shove = Math.min(pen, 0.25); // ease out of deep overlaps instead of jumping
+        this.pos.x += nx * shove; this.pos.z += nz * shove;
         const n = new THREE.Vector3(nx, 0, nz);
         const point = new THREE.Vector3(c.x + nx * (c.hit ?? c.r), this.pos.y + 0.4, c.z + nz * (c.hit ?? c.r));
         const r = new THREE.Vector3().subVectors(point, this.pos);
@@ -519,7 +534,8 @@ export class VehiclePhysics {
     const nr = this.world.nearestRoad(this.pos.x, this.pos.z, 20, undefined, this.pos.y);
     if (!nr.found) return;
     if (!(nr.tunnel || nr.bridge > 0.55)) return;
-    if (Math.abs(this.pos.y - nr.y) > 3.5) return;
+    const above = this.pos.y - nr.y;
+    if (above < -1 || above > 3.5) return;
     const limit = nr.tunnel ? nr.w + 0.6 : nr.w - 0.3;
     const ad = Math.abs(nr.side);
     if (ad <= limit) return;
@@ -527,7 +543,9 @@ export class VehiclePhysics {
     // right-hand normal is (-tz, tx)
     const nx = -nr.tz * sgn, nz = nr.tx * sgn; // direction away from centre
     const pen = ad - limit;
-    this.pos.x -= nx * pen; this.pos.z -= nz * pen;
+    if (pen > 1.6) return; // outside the rail: driving past it, not on the road
+    const slide = Math.min(pen, 0.06);
+    this.pos.x -= nx * slide; this.pos.z -= nz * slide;
     const vn = this.vel.x * nx + this.vel.z * nz;
     if (vn > 0) {
       this.vel.x -= nx * vn * 1.3; this.vel.z -= nz * vn * 1.3;

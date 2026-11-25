@@ -49,6 +49,15 @@ export function bannerTexture(text: string, bg = '#ef6a4c', fg = '#ffffff'): THR
   }, false);
 }
 
+/** soft round dot (snowflakes) */
+export function dotTexture(): THREE.CanvasTexture {
+  return canvasTex(32, 32, g => {
+    const r = g.createRadialGradient(16, 16, 1, 16, 16, 15);
+    r.addColorStop(0, 'rgba(255,255,255,1)'); r.addColorStop(0.5, 'rgba(255,255,255,0.75)'); r.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = r; g.fillRect(0, 0, 32, 32);
+  }, false);
+}
+
 export function nameTagTexture(text: string, color = '#ffffff'): THREE.CanvasTexture {
   return canvasTex(256, 64, g => {
     g.fillStyle = 'rgba(255,250,240,0.92)';

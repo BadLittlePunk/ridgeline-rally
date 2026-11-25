@@ -6,7 +6,7 @@ import { World, PLAY_HALF, WORLD_HALF, Road, NearestRoad, Weather } from './gen'
 import type { Collider } from './colliders';
 import { Colliders } from './colliders';
 import { RNG, smoothstep, clamp } from './rng';
-import { bannerTexture, checkerTexture, chevronTexture, stripeTexture } from './textures';
+import { bannerTexture, checkerTexture, chevronTexture, dotTexture, stripeTexture } from './textures';
 
 export interface Gate { group: THREE.Group; banner: THREE.MeshLambertMaterial; index: number; posts: THREE.MeshLambertMaterial; }
 
@@ -52,7 +52,7 @@ export class WorldView {
   setCloudsVisible(v: boolean) { this.clouds.visible = v; }
   sunDir = new THREE.Vector3(0.45, 0.8, 0.35).normalize();
   /** spatially chunked objects: culled by distance and only cast shadows when near the player */
-  private cullables: { obj: THREE.Object3D; cx: number; cz: number; r: number; maxDist: number; shadowDist: number }[] = [];
+  private cullables: { obj: THREE.Object3D; cx: number; cz: number; r: number; minDist: number; maxDist: number; shadowDist: number }[] = [];
   private cullTick = 0;
   quality: 'low' | 'medium' | 'high';
 
@@ -117,7 +117,7 @@ export class WorldView {
     g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     this.precip = w === 'rain'
       ? new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0xc8d6e2, transparent: true, opacity: 0.55 }))
-      : new THREE.Points(g, new THREE.PointsMaterial({ color: 0xffffff, size: 0.28, transparent: true, opacity: 0.9 }));
+      : new THREE.Points(g, new THREE.PointsMaterial({ color: 0xffffff, map: dotTexture(), size: 0.2, transparent: true, opacity: 0.9, depthWrite: false }));
     this.precip.frustumCulled = false;
     this.precipSpeed = w === 'rain' ? 26 : 2.2;
     this.group.add(this.precip);
@@ -204,7 +204,7 @@ export class WorldView {
   /** Split instances into grid cells so frustum + distance culling can skip most of them. */
   private addChunked<T extends { x: number; z: number }>(geom: THREE.BufferGeometry, mat: THREE.Material, items: T[],
     write: (m: THREE.InstancedMesh, i: number, t: T) => void,
-    opts: { cell: number; castShadow?: boolean; receiveShadow?: boolean; maxDist: number; shadowDist?: number }) {
+    opts: { cell: number; castShadow?: boolean; receiveShadow?: boolean; minDist?: number; maxDist: number; shadowDist?: number }) {
     const cells = new Map<string, T[]>();
     for (const t of items) {
       const k = Math.floor(t.x / opts.cell) + ',' + Math.floor(t.z / opts.cell);
@@ -221,7 +221,7 @@ export class WorldView {
       m.castShadow = casts;
       this.group.add(m);
       const bs = m.boundingSphere!;
-      this.cullables.push({ obj: m, cx: bs.center.x, cz: bs.center.z, r: bs.radius, maxDist: opts.maxDist, shadowDist: casts ? (opts.shadowDist ?? 0) : -1 });
+      this.cullables.push({ obj: m, cx: bs.center.x, cz: bs.center.z, r: bs.radius, minDist: opts.minDist ?? -Infinity, maxDist: opts.maxDist, shadowDist: casts ? (opts.shadowDist ?? 0) : -1 });
     }
   }
 
@@ -806,13 +806,24 @@ export class WorldView {
     }
   }
 
+  /** Distant stand-in: same silhouette and colour, about a tenth of the triangles. */
+  private farTree(kind: string): THREE.BufferGeometry {
+    switch (kind) {
+      case 'pine': case 'snowpine': return prep(new THREE.ConeGeometry(2.2, 7.8, 5, 1, true).translate(0, 4.7, 0), 0xffffff);
+      case 'birch': return prep(new THREE.OctahedronGeometry(2.1, 0).scale(1, 1.5, 1).translate(0, 5, 0), 0xffffff);
+      case 'cactus': return prep(new THREE.CylinderGeometry(0.5, 0.5, 4.2, 4, 1, true).translate(0, 2.1, 0), 0xffffff);
+      case 'palm': return prep(new THREE.OctahedronGeometry(2.4, 0).scale(1, 0.35, 1).translate(0.9, 6, 0), 0xffffff);
+      default: return prep(new THREE.OctahedronGeometry(2.7, 0).translate(0, 3.4, 0), 0xffffff);
+    }
+  }
+
   private buildScenery() {
     const w = this.world, b = w.biome;
     const rng = new RNG(w.seed ^ 0x51ce);
     const q = this.quality;
     type Inst = { x: number; y: number; z: number; s: number; r: number; c: number; col?: number };
     const byKind = new Map<string, Inst[]>();
-    const nr: NearestRoad = { found: false, road: 0, seg: 0, t: 0, dist: 0, side: 0, y: 0, w: 0, bridge: 0, tunnel: false, surface: 'asphalt', s: 0, tx: 1, tz: 0, bank: 0 };
+    const nr: NearestRoad = { found: false, road: 0, seg: 0, t: 0, dist: 0, side: 0, y: 0, w: 0, bridge: 0, tunnel: false, surface: 'asphalt', s: 0, tx: 1, tz: 0, bank: 0, tun: 0 };
     const start = w.hasRoad ? w.roads[0].samples[0] : { x: 1e9, z: 1e9 };
     const place = (x: number, z: number, outer: boolean) => {
       const dens = b.treeDensity;
@@ -856,11 +867,15 @@ export class WorldView {
       const trunkMat = new THREE.MeshLambertMaterial({ color: g.trunkColor, flatShading: true });
       const leafMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
       for (const t of list) { tmpC.set(kind === 'cactus' ? 0x6f9a3e : b.treeColors[t.c]); tmpC.offsetHSL(0, 0, rng.range(-0.03, 0.03)); t.col = tmpC.getHex(); }
-      const sets: [Inst[], number, number][] = [[list.filter(inPlay), 260, 1500], [list.filter(t => !inPlay(t)), 1100, 6000]];
+      const sets: [Inst[], number, number][] = [[list.filter(inPlay), 170, 1500], [list.filter(t => !inPlay(t)), 1100, 6000]];
       for (const [set, cell, maxDist] of sets) {
         if (!set.length) continue;
-        this.addChunked(g.trunk, trunkMat, set, (m, i, t) => m.setMatrixAt(i, place3(t)), { cell, castShadow: true, maxDist: Math.min(maxDist, 700), shadowDist: 110 });
-        this.addChunked(g.leaves, leafMat, set, (m, i, t) => { m.setMatrixAt(i, place3(t)); m.setColorAt(i, tmpC.setHex(t.col!)); }, { cell, castShadow: true, receiveShadow: true, maxDist, shadowDist: 110 });
+        const outer = maxDist > 2000;
+        // far away a tree is a handful of triangles; full detail and shadows only close by
+        this.addChunked(this.farTree(kind), leafMat, set, (m, i, t) => { m.setMatrixAt(i, place3(t)); m.setColorAt(i, tmpC.setHex(t.col!)); }, { cell, minDist: outer ? undefined : 160, maxDist });
+        if (outer) continue;
+        this.addChunked(g.trunk, trunkMat, set, (m, i, t) => m.setMatrixAt(i, place3(t)), { cell, castShadow: true, maxDist: 160, shadowDist: 75 });
+        this.addChunked(g.leaves, leafMat, set, (m, i, t) => { m.setMatrixAt(i, place3(t)); m.setColorAt(i, tmpC.setHex(t.col!)); }, { cell, castShadow: true, receiveShadow: true, maxDist: 160, shadowDist: 75 });
       }
     }
 
@@ -896,7 +911,7 @@ export class WorldView {
     this.addChunked(rockG, new THREE.MeshLambertMaterial({ flatShading: true }), rocks, (m, i, t) => {
       dummy.position.set(t.x, t.y, t.z); dummy.rotation.set(t.r * 0.3, t.r, t.r * 0.2); dummy.scale.set(t.s * 1.2, t.s * 0.8, t.s); dummy.updateMatrix();
       m.setMatrixAt(i, dummy.matrix); m.setColorAt(i, tmpC.setHex(t.col!));
-    }, { cell: 400, castShadow: true, receiveShadow: true, maxDist: 1600, shadowDist: 110 });
+    }, { cell: 400, castShadow: true, receiveShadow: true, maxDist: 1000, shadowDist: 75 });
 
     // grass tufts & flowers (Hoone's signature detail)
     if (b.id !== 'snow') {
@@ -984,7 +999,7 @@ export class WorldView {
     if (this.cullTick++ % 8 === 0) {
       for (const c of this.cullables) {
         const d = Math.hypot(c.cx - focus.x, c.cz - focus.z) - c.r;
-        c.obj.visible = d < c.maxDist;
+        c.obj.visible = d < c.maxDist && d >= c.minDist;
         if (c.shadowDist >= 0) c.obj.castShadow = d < c.shadowDist;
       }
     }
@@ -1003,8 +1018,10 @@ export class WorldView {
     this.group.traverse(o => {
       const m = o as THREE.Mesh;
       if (m.geometry) m.geometry.dispose();
+      if ((o as THREE.InstancedMesh).isInstancedMesh) (o as THREE.InstancedMesh).dispose();
       const mat = m.material as THREE.Material | THREE.Material[] | undefined;
-      if (Array.isArray(mat)) mat.forEach(x => x.dispose()); else mat?.dispose();
+      for (const x of Array.isArray(mat) ? mat : mat ? [mat] : []) { (x as THREE.MeshLambertMaterial).map?.dispose(); x.dispose(); }
     });
+    this.sun.shadow.dispose(); // frees the shadow map
   }
 }

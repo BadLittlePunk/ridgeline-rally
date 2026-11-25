@@ -11,6 +11,7 @@ export interface RoadSample {
   surface: Surface;
   bridge: number;              // 0..1 bridge weight
   tunnel: boolean;
+  tun?: number;                // smoothed tunnel weight 0..1 (set by buildGrid)
   grade: number;
   bank: number;                // banking slope (height change per metre to the right)
 }
@@ -44,6 +45,7 @@ export interface NearestRoad {
   s: number;
   tx: number; tz: number;
   bank: number;
+  tun: number;
 }
 
 export interface GroundHit { h: number; nx: number; ny: number; nz: number; surface: Surface; onRoad: boolean; water: boolean; }
@@ -254,8 +256,61 @@ export class World {
       const ns = this.nearestRoad(x, z, this.maxInfluence, this._nrS, undefined, 2);
       if (ns.found) h = this.carve(h, ns, visual);
     }
-    const nm = this.nearestRoad(x, z, this.maxInfluence, this._nrM, undefined, 1);
-    return nm.found ? this.carve(h, nm, visual) : h;
+    return this.carveMain(h, x, z, visual);
+  }
+
+  /**
+   * Shape the ground to the main road. Where two separate stretches are in reach (hairpins, overpasses)
+   * both contribute by closeness, so the surface never jumps as "the nearest one" changes.
+   * Leaves the nearest stretch in _nrM for callers.
+   */
+  private carveMain(b: number, x: number, z: number, visual: boolean): number {
+    const A = this._nrM, B = this._nrB;
+    A.found = B.found = false;
+    const gi = Math.floor((x - this.gridOrigin) / this.gridCell), gj = Math.floor((z - this.gridOrigin) / this.gridCell);
+    if (gi < 0 || gj < 0 || gi >= this.gridN || gj >= this.gridN) return b;
+    const list = this.grid[gj * this.gridN + gi];
+    if (!list) return b;
+    const sm = this.roads[0].samples;
+    let bestA = this.maxInfluence, bestB = this.maxInfluence;
+    for (let pass = 0; pass < 2; pass++) {
+      for (let k = 0; k < list.length; k++) {
+        const seg = list[k];
+        if (this.segRoad[seg] !== 0) continue;
+        const i = this.segIdx[seg], p = sm[i], q = sm[i + 1];
+        if (pass === 1 && Math.abs(p.s - A.s) < 30) continue; // same stretch as A (tight hairpins still count as two)
+        const dx = q.x - p.x, dz = q.z - p.z;
+        let t = ((x - p.x) * dx + (z - p.z) * dz) / (dx * dx + dz * dz);
+        t = t < 0 ? 0 : t > 1 ? 1 : t;
+        const ex = x - p.x - dx * t, ez = z - p.z - dz * t, d = Math.sqrt(ex * ex + ez * ez);
+        if (pass === 0 ? d < bestA : d < bestB) {
+          if (pass === 0) { bestA = d; this.fillNearest(A, i, t, d, ex, ez); } else { bestB = d; this.fillNearest(B, i, t, d, ex, ez); }
+        }
+      }
+      if (!A.found) return b;
+    }
+    const tA = this.carveWeight(A, visual), tB = B.found ? this.carveWeight(B, visual) : 0;
+    const gA = this.carveTarget(b, A, visual);
+    if (tB <= 0) return lerp(b, gA, tA);
+    // an overpass hardly shapes the ground when another stretch runs beneath it
+    const wA = (tA * (1 - 0.97 * A.bridge)) / Math.pow(A.dist * A.dist + 1, 2), wB = (tB * (1 - 0.97 * B.bridge)) / Math.pow(B.dist * B.dist + 1, 2);
+    const g = wA + wB > 0 ? (gA * wA + this.carveTarget(b, B, visual) * wB) / (wA + wB) : gA;
+    return lerp(b, g, 1 - (1 - tA) * (1 - tB));
+  }
+
+  private fillNearest(out: NearestRoad, i: number, t: number, d: number, ex: number, ez: number) {
+    const a = this.roads[0].samples[i], c = this.roads[0].samples[i + 1];
+    const tx = a.tx + (c.tx - a.tx) * t, tz = a.tz + (c.tz - a.tz) * t, l = Math.hypot(tx, tz) || 1;
+    out.found = true; out.road = 0; out.seg = i; out.t = t; out.dist = d;
+    out.tx = tx / l; out.tz = tz / l;
+    out.side = ex * -out.tz + ez * out.tx;
+    out.y = a.y + (c.y - a.y) * t; out.w = a.w + (c.w - a.w) * t;
+    out.bridge = a.bridge + (c.bridge - a.bridge) * t;
+    out.tunnel = a.tunnel && c.tunnel;
+    out.tun = (a.tun ?? 0) + ((c.tun ?? 0) - (a.tun ?? 0)) * t;
+    out.surface = t < 0.5 ? a.surface : c.surface;
+    out.s = a.s + (c.s - a.s) * t;
+    out.bank = a.bank + (c.bank - a.bank) * t;
   }
 
   private nearShortcut(x: number, z: number): boolean {
@@ -267,24 +322,28 @@ export class World {
   /** How strongly a road shapes the ground at a point (1 = fully, 0 = not at all). */
   private carveWeight(nr: NearestRoad, visual: boolean): number {
     const shortcut = this.roads[nr.road].kind === 'shortcut';
-    const inner = nr.w + (nr.tunnel && visual ? 5.5 : shortcut && visual ? 3 : 1.8);
-    const fall = nr.tunnel ? 9 : shortcut ? 12 : 17;
+    const inner = nr.w + (visual ? lerp(shortcut ? 3 : 1.8, 5.5, nr.tun) : 1.8);
+    const fall = shortcut ? 12 : lerp(17, 9, nr.tun);
     return 1 - smoothstep(inner, inner + fall, nr.dist);
   }
 
   carve(b: number, nr: NearestRoad, visual: boolean): number {
     const t = this.carveWeight(nr, visual);
-    if (t <= 0) return b;
+    return t <= 0 ? b : lerp(b, this.carveTarget(b, nr, visual), t);
+  }
+
+  /** Height a road wants the ground to be at: its own surface, or the gap below a bridge. */
+  private carveTarget(b: number, nr: NearestRoad, visual: boolean): number {
     let target = nr.y + clamp(nr.side, -nr.w, nr.w) * nr.bank - (visual ? 0.22 : 0);
     if (nr.bridge > 0) {
       const under = Math.min(b, nr.y - 2.5);
       target = lerp(target, under, smoothstep(0.15, 0.85, nr.bridge));
     }
-    return lerp(b, target, t);
+    return target;
   }
 
   // ---------------------------------------------------------------- queries
-  private _nr: NearestRoad = { found: false, road: 0, seg: 0, t: 0, dist: 0, side: 0, y: 0, w: 0, bridge: 0, tunnel: false, surface: 'asphalt', s: 0, tx: 1, tz: 0, bank: 0 };
+  private _nr: NearestRoad = { found: false, road: 0, seg: 0, t: 0, dist: 0, side: 0, y: 0, w: 0, bridge: 0, tunnel: false, surface: 'asphalt', s: 0, tx: 1, tz: 0, bank: 0, tun: 0 };
 
   /**
    * Nearest road segment. With y given (an object's height) overlapping roads at a crossing are
@@ -316,7 +375,7 @@ export class World {
       if (d >= maxDist) continue;
       const segY = a.y + (c.y - a.y) * t;
       const br = a.bridge + (c.bridge - a.bridge) * t;
-      const score = d - w + (y === undefined ? (br > 0.5 ? 6 : 0) : Math.abs(y - segY) * 0.8);
+      const score = d - w + (y === undefined ? (br > 0.5 && this.crossPoints.length ? 6 : 0) : Math.abs(y - segY) * 0.8);
       {
         if (out.found && score >= best) continue;
         best = score;
@@ -333,6 +392,7 @@ export class World {
         out.surface = t < 0.5 ? a.surface : c.surface;
         out.s = a.s + (c.s - a.s) * t;
         out.bank = a.bank + (c.bank - a.bank) * t;
+        out.tun = (a.tun ?? 0) + ((c.tun ?? 0) - (a.tun ?? 0)) * t;
       }
     }
     return out;
@@ -342,6 +402,7 @@ export class World {
   private _nr2: NearestRoad = { ...this._nr };
 
   private _nrM: NearestRoad = { ...this._nr };
+  private _nrB: NearestRoad = { ...this._nr };
   private _nrS: NearestRoad = { ...this._nr };
   private _nrG: NearestRoad = { ...this._nr };
 
@@ -356,7 +417,7 @@ export class World {
     let nr = this.crossPoints.length ? this.nearestRoad(x, z, this.maxInfluence, this._nr2, y, 1) : Object.assign(this._nr2, this._nrM);
     if (nr.found && nr.dist < nr.w + (nr.bridge > 0.3 ? 1.1 : 0.6) && y > nr.y - 3) {
       const roadH = nr.y + clamp(nr.side, -nr.w, nr.w) * nr.bank;
-      if (roadH > h - 0.05 || nr.bridge > 0.5) { h = roadH; deck = true; }
+      h = roadH; deck = true;
       out.onRoad = true;
     } else if (this.nearShortcut(x, z)) {
       const ns = this.nearestRoad(x, z, this.maxInfluence, this._nrG, y, 2);
@@ -919,6 +980,7 @@ export class World {
     this.gridOrigin = -PLAY_HALF * 1.2;
     this.gridN = Math.ceil((PLAY_HALF * 2.4) / cell);
     const tmp: number[][] = new Array(this.gridN * this.gridN);
+    for (const r of this.roads) r.samples.forEach((q, i) => { let n = 0; for (let k = -2; k <= 2; k++) if (r.samples[clamp(i + k, 0, r.samples.length - 1)].tunnel) n++; q.tun = n / 5; });
     this.cellShort = new Uint8Array(this.gridN * this.gridN);
     this.segRoad = []; this.segIdx = [];
     const R = this.maxInfluence + 6;

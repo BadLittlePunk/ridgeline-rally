@@ -1,6 +1,7 @@
 // Game controller: owns the renderer, the current world, the player car, race flow,
 // ghosts, replays and multiplayer presence.
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { World, TrackDef } from '../world/gen';
 import { WorldView } from '../world/view';
 import { BIOMES, BIOME_ORDER, Biome, SURFACES } from '../world/biomes';
@@ -65,7 +66,11 @@ class RemoteCar {
     for (const sp of this.meshes.spinners) sp.rotation.x += 0.3;
     this.meshes.anim(performance.now() / 1000);
   }
-  dispose(scene: THREE.Object3D) { scene.remove(this.meshes.root); disposeCar(this.meshes); }
+  dispose(scene: THREE.Object3D) {
+    scene.remove(this.meshes.root);
+    this.meshes.root.traverse(o => { const s = o as THREE.Sprite; if (s.isSprite) { s.material.map?.dispose(); s.material.dispose(); } });
+    disposeCar(this.meshes);
+  }
 }
 
 export interface UIHooks {
@@ -161,6 +166,7 @@ export class Game {
   private resScale = 1;
   private frameMsAvg = 16;
   private resTimer = 0;
+  private resHold = 0;
 
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
@@ -172,6 +178,10 @@ export class Game {
     this.resize();
     this.particles = new Particles(this.scene);
     this.scene.add(this.headlight, this.headlight.target);
+    // soft studio reflections for the shop cars' paint, glass and chrome (the world itself is unaffected)
+    const pm = new THREE.PMREMGenerator(this.renderer);
+    this.scene.environment = pm.fromScene(new RoomEnvironment(), 0.03).texture;
+    pm.dispose();
     this.skids = new SkidMarks(this.scene);
     this.input.on('recover', () => this.recover());
     this.input.on('restart', () => { if (this.mode !== 'multi' || this.mp.room?.state !== 'racing') this.restart(); });
@@ -216,6 +226,7 @@ export class Game {
     this.scene.add(view.group);
     this.scene.fog = new THREE.Fog(view.pal.fog, view.pal.fogNear, view.pal.fogFar);
     this.scene.background = new THREE.Color(view.pal.fog);
+    this.scene.environmentIntensity = view.pal.night ? 0.18 : world.weather === 'sunset' ? 0.4 : 0.55;
     this.phys = new VehiclePhysics(world, view.colliders, store.profile.carClass);
     this.audio.setClass(store.profile.carClass);
     this.coinsGot = new Set(store.profile.coins[seed] ?? []);
@@ -227,6 +238,8 @@ export class Game {
     this.spawnAtStart();
     await this.loadGhost();
     if (!store.profile.stats.biomes.includes(world.biome.id)) { /* recorded on finish */ }
+    this.ui.loading('Warming up…', 95);
+    try { await Promise.race([this.renderer.compileAsync(this.scene, this.camera), new Promise(r => setTimeout(r, 3000))]); } catch { /* compiled on first use instead */ }
     this.ui.loading('Ready!', 100);
     this.setState(then);
   }
@@ -342,8 +355,9 @@ export class Game {
     let idx: number;
     if (this.phys.needsRecover || this.state === 'lobby') {
       // nearest main-road point, but never beyond the next checkpoint
-      const nr = this.world.nearestRoad(this.phys.pos.x, this.phys.pos.z, 400, { ...this.world.nearestRoad(0, 0, 0) });
-      idx = nr.found && nr.road === 0 ? nr.seg : (this.cpIndex > 0 ? this.world.checkpoints[this.cpIndex - 1].sampleIndex : 6);
+      let bd = Infinity;
+      idx = 6;
+      main.samples.forEach((q, i) => { const d = Math.hypot(q.x - this.phys.pos.x, q.z - this.phys.pos.z); if (d < bd) { bd = d; idx = i; } });
       const limit = this.world.checkpoints[this.cpIndex]?.sampleIndex ?? main.samples.length - 1;
       idx = clamp(idx, 6, limit - 3);
     } else {
@@ -447,8 +461,8 @@ export class Game {
     if (drift) xp += Math.min(600, drift.score / 80);
     store.saveProfile();
     const levelUp = addXp(xp);
-    for (const a of checkAchievements()) this.ui.toast('🏅 ' + a.name, a.desc + ' — new garage item unlocked!');
-    if (levelUp > 0) this.ui.toast(`⭐ Level ${levelOf(p.xp)}!`, 'New cosmetics may be unlocked in the Garage');
+    for (const a of checkAchievements()) this.ui.toast('' + a.name, a.desc + ' — new garage item unlocked!');
+    if (levelUp > 0) this.ui.toast(`Level ${levelOf(p.xp)}!`, 'New cosmetics may be unlocked in the Garage');
 
     if (drift) { this.ui.finished({ time, pb: null, newPB: drift.score >= drift.pb, rank: drift.rank, total: drift.total, wr: null, submitted: true, cash, medal, medals, xp, levelUp, drift }); return; }
 
@@ -542,10 +556,11 @@ export class Game {
     this.resTimer += dt;
     if (this.resTimer < 1.5) return;
     this.resTimer = 0;
+    this.resHold -= 1.5;
     let next = this.resScale;
-    if (this.frameMsAvg > 21 && next > 0.55) next = Math.max(0.55, next - 0.1);
-    else if (this.frameMsAvg < 14.5 && next < 1) next = Math.min(1, next + 0.05);
-    if (next !== this.resScale) { this.resScale = next; this.applyQuality(); this.resize(); }
+    if (this.frameMsAvg > 21 && next > 0.55) { next = Math.max(0.55, next - 0.15); this.resHold = 45; }
+    else if (this.frameMsAvg < 13 && next < 1 && this.resHold <= 0) { next = Math.min(1, next + 0.1); this.resHold = 20; }
+    if (next !== this.resScale) { this.resScale = next; this.frameMsAvg = 16; this.applyQuality(); this.resize(); }
   }
 
   private frame(fallback = false) {
@@ -601,13 +616,15 @@ export class Game {
         }
         this.handleEvents();
       }
-      if (this.phys.needsRecover) this.recover();
+      if (this.phys.needsRecover) { this.recover(); this.ui.toast('Back on the road'); }
       this.checkCoins();
       if (this.state === 'racing' && this.mode !== 'multi') {
         const nr = this.world.nearestRoad(this.phys.pos.x, this.phys.pos.z, 10);
         if (nr.found && nr.road > 0 && nr.dist < nr.w) this.usedShortcut = true;
       }
     }
+
+    if (this.acc > PHYS_DT) this.acc = this.acc % PHYS_DT;
 
     // headlights at night / in fog
     {
@@ -619,7 +636,7 @@ export class Game {
     }
 
     // interpolate render pose
-    const alpha = this.acc / PHYS_DT;
+    const alpha = Math.min(1, this.acc / PHYS_DT);
     const rp = new THREE.Vector3().lerpVectors(this.prevPos, this.phys.pos, alpha);
     const rq = new THREE.Quaternion().slerpQuaternions(this.prevQuat, this.phys.quat, alpha);
     this.car.root.position.copy(rp);
@@ -638,6 +655,7 @@ export class Game {
     // camera (in the garage and shop, slide the view so the side panel doesn't cover the car)
     const vw = window.innerWidth, vh = window.innerHeight;
     if (st === 'garage' && vw > 700) this.camera.setViewOffset(vw, vh, Math.min(260, vw * 0.27), 0, vw, vh);
+    else if (st === 'menu' && vw > 700) this.camera.setViewOffset(vw, vh, -Math.min(300, vw * 0.2), vh * 0.04, vw, vh);
     else if (this.camera.view?.enabled) this.camera.clearViewOffset();
     if (st === 'menu') {
       this.chase.orbit(dt, new THREE.Vector3(rp.x, rp.y + 0.8, rp.z), this.time, 9, 2.5);
@@ -681,8 +699,8 @@ export class Game {
         addXp(20);
         addCash(25);
         this.ui.cash(25, 'Coin');
-        this.ui.toast(`🪙 Coin ${this.coinsGot.size}/${w.coins.length}`, this.coinsGot.size === w.coins.length ? 'All coins found on this map!' : '+20 XP');
-        for (const a of checkAchievements()) this.ui.toast('🏅 ' + a.name, a.desc);
+        this.ui.toast(`Coin ${this.coinsGot.size}/${w.coins.length}`, this.coinsGot.size === w.coins.length ? 'All coins found on this map!' : '+20 XP');
+        for (const a of checkAchievements()) this.ui.toast('' + a.name, a.desc);
       }
     }
   }

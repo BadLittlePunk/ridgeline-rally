@@ -3,55 +3,59 @@ import * as THREE from 'three';
 
 interface P { x: number; y: number; z: number; vx: number; vy: number; vz: number; life: number; max: number; size: number; grow: number; r: number; g: number; b: number; }
 
+const VERT = `attribute float size; attribute float alpha; attribute vec3 tint; uniform float scale; varying vec3 vC; varying float vA;
+void main() { vec4 mv = modelViewMatrix * vec4(position, 1.0); vC = tint; vA = alpha * smoothstep(1.2, 4.0, -mv.z); gl_PointSize = min(size * scale / max(0.1, -mv.z), 320.0); gl_Position = projectionMatrix * mv; }`;
+const FRAG = `varying vec3 vC; varying float vA;
+void main() { float d = length(gl_PointCoord - 0.5) * 2.0; float a = vA * smoothstep(1.0, 0.15, d); if (a < 0.01) discard; gl_FragColor = vec4(vC, a); }`;
+
+/** Soft round puffs: dust, tyre smoke, splashes, flames and cosmetic trails. */
 export class Particles {
-  private mesh: THREE.InstancedMesh;
+  private points: THREE.Points;
   private ps: P[] = [];
-  private max = 900;
-  private dummy = new THREE.Object3D();
-  private col = new THREE.Color();
+  private max = 700;
+  private pos = new Float32Array(this.max * 3);
+  private tint = new Float32Array(this.max * 3);
+  private size = new Float32Array(this.max);
+  private alpha = new Float32Array(this.max);
+  private geo = new THREE.BufferGeometry();
 
   constructor(scene: THREE.Object3D) {
-    const g = new THREE.IcosahedronGeometry(0.5, 0);
-    const m = new THREE.MeshLambertMaterial({ flatShading: true, transparent: true, opacity: 0.75, depthWrite: false });
-    this.mesh = new THREE.InstancedMesh(g, m, this.max);
-    this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.mesh.frustumCulled = false;
-    this.mesh.count = 0;
-    this.mesh.setColorAt(0, this.col.setRGB(1, 1, 1));
-    scene.add(this.mesh);
+    const add = (n: string, a: Float32Array, k: number) => this.geo.setAttribute(n, new THREE.BufferAttribute(a, k).setUsage(THREE.DynamicDrawUsage));
+    add('position', this.pos, 3); add('tint', this.tint, 3); add('size', this.size, 1); add('alpha', this.alpha, 1);
+    this.geo.setDrawRange(0, 0);
+    const mat = new THREE.ShaderMaterial({ vertexShader: VERT, fragmentShader: FRAG, uniforms: { scale: { value: 800 } }, transparent: true, depthWrite: false });
+    this.points = new THREE.Points(this.geo, mat);
+    this.points.frustumCulled = false;
+    const buf = new THREE.Vector2();
+    this.points.onBeforeRender = (r, _s, cam) => { r.getDrawingBufferSize(buf); mat.uniforms.scale.value = buf.y * 0.5 * (cam as THREE.PerspectiveCamera).projectionMatrix.elements[5]; };
+    scene.add(this.points);
   }
 
   emit(x: number, y: number, z: number, vx: number, vy: number, vz: number, color: number[], size: number, life: number, grow = 1.5) {
-    if (this.ps.length >= this.max) this.ps.shift();
+    if (this.ps.length >= this.max) return;
     this.ps.push({ x, y, z, vx, vy, vz, life, max: life, size, grow, r: color[0], g: color[1], b: color[2] });
   }
 
   update(dt: number) {
     let n = 0;
-    for (let i = this.ps.length - 1; i >= 0; i--) {
-      const p = this.ps[i];
+    for (const p of this.ps) {
       p.life -= dt;
-      if (p.life <= 0) { this.ps.splice(i, 1); continue; }
+      if (p.life <= 0) continue;
       p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt;
       p.vx *= 0.96; p.vz *= 0.96; p.vy = p.vy * 0.96 + 0.4 * dt;
-    }
-    for (const p of this.ps) {
       const f = p.life / p.max;
-      const s = p.size * (1 + (1 - f) * p.grow) * Math.min(1, f * 3);
-      this.dummy.position.set(p.x, p.y, p.z);
-      this.dummy.scale.setScalar(s);
-      this.dummy.rotation.set(p.x, p.y, p.z);
-      this.dummy.updateMatrix();
-      this.mesh.setMatrixAt(n, this.dummy.matrix);
-      this.mesh.setColorAt(n, this.col.setRGB(p.r, p.g, p.b));
-      n++;
+      this.pos[n * 3] = p.x; this.pos[n * 3 + 1] = p.y; this.pos[n * 3 + 2] = p.z;
+      this.tint[n * 3] = p.r; this.tint[n * 3 + 1] = p.g; this.tint[n * 3 + 2] = p.b;
+      this.size[n] = p.size * (1 + (1 - f) * p.grow) * 1.9;
+      this.alpha[n] = 0.55 * Math.min(1, f * 1.6) * Math.min(1, (1 - f) * 8 + 0.3);
+      this.ps[n++] = p;
     }
-    this.mesh.count = n;
-    this.mesh.instanceMatrix.needsUpdate = true;
-    if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
+    this.ps.length = n;
+    this.geo.setDrawRange(0, n);
+    if (n) for (const a of Object.values(this.geo.attributes)) (a as THREE.BufferAttribute).needsUpdate = true;
   }
 
-  clear() { this.ps.length = 0; this.mesh.count = 0; }
+  clear() { this.ps.length = 0; this.geo.setDrawRange(0, 0); }
 }
 
 export class SkidMarks {

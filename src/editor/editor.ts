@@ -432,7 +432,7 @@ export class TrackEditor {
     $<HTMLInputElement>('edBank').addEventListener('change', e => { this.pushHistory(); this.def.banking = (e.target as HTMLInputElement).checked; this.syncStats(); });
     $('edPublish').addEventListener('click', async () => {
       if (!this.drivable()) return;
-      try { const id = await hub.publish(normalise(this.def)); this.toast('🌍 Published!', `"${this.def.name}" is now in Community tracks (id ${id})`); }
+      try { const id = await hub.publish(normalise(this.def)); this.toast('Published!', `"${this.def.name}" is now in Community tracks (id ${id})`); }
       catch (err) { this.toast('Could not publish', 'The community hub needs the online server'); }
     });
     $('edUndo').addEventListener('click', () => this.undo());

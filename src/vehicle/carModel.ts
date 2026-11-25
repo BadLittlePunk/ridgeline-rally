@@ -1,7 +1,7 @@
 // Original low-poly compact car model: a small boxy 80s-style hatchback and variants.
 // All bodies share identical physics; only looks differ.
 import * as THREE from 'three';
-import { shopCar, ShopBody, WheelLook } from './shopCars';
+import { shopCar, ShopBody, WheelLook, MatOpts, buildWheel, fuse } from './shopCars';
 
 export type StandardBody = 'hatch' | 'wagon' | 'pickup' | 'van' | 'coupe';
 export type BodyKind = StandardBody | ShopBody;
@@ -55,8 +55,8 @@ export interface CarMeshes {
   body: THREE.Group;       // tilts slightly with suspension
   wheels: THREE.Group[];   // wheel pivots (steer about y)
   spinners: THREE.Group[]; // spin about x
-  paintMats: THREE.MeshLambertMaterial[];
-  brakeMat: THREE.MeshLambertMaterial;
+  paintMats: THREE.Material[];
+  brakeMat: THREE.MeshLambertMaterial | THREE.MeshStandardMaterial;
   allMats: THREE.Material[];
   /** per-wheel height offset so oversized wheels still sit on the ground */
   wheelLift: number[];
@@ -79,16 +79,29 @@ export function buildCar(given: Partial<CarLook> | undefined, opts: { ghost?: bo
     allMats.push(m);
     return m;
   };
-  const paint = M(opts.ghost ? (opts.ghostColor ?? 0xffffff) : look.paint);
+  /** reflective material used by the shop cars; identical looks share one material */
+  const pool = new Map<string, THREE.MeshStandardMaterial>();
+  const real = (color: number, o: MatOpts = {}): THREE.MeshStandardMaterial => {
+    const key = color + JSON.stringify(o), shared = !o.glow && pool.get(key);
+    if (shared) return shared;
+    const base = { color, metalness: o.metal ?? 0, roughness: o.rough ?? 0.5, flatShading: !!o.flat, transparent: o.alpha !== undefined, opacity: o.alpha ?? 1, depthWrite: o.alpha === undefined };
+    const m = o.coat && !opts.ghost ? new THREE.MeshPhysicalMaterial({ ...base, clearcoat: o.coat, clearcoatRoughness: 0.08 }) : new THREE.MeshStandardMaterial(base);
+    if (o.glow) { m.emissive.set(color); m.emissiveIntensity = o.glow; }
+    pool.set(key, m);
+    allMats.push(m);
+    return m;
+  };
+  const paintColor = opts.ghost ? (opts.ghostColor ?? 0xffffff) : look.paint;
+  const paint: THREE.Material = shop ? real(paintColor, { metal: 0.25, rough: 0.28, coat: 1 }) : M(paintColor);
   const paintDark = M(new THREE.Color(look.paint).multiplyScalar(0.8).getHex());
   const glass = M(0x23262d);
   const chrome = M(0xc9ccd2);
   const black = M(0x1b1c20);
   const head = M(0xfff3c4, { emissive: 0x6a5a2a });
-  const brake = M(0xd8382f, { emissive: 0x300000 });
+  const brake = shop ? real(0xb01a1a, { rough: 0.15, glow: 1 }) : M(0xd8382f, { emissive: 0x300000 });
   const interior = M(0x34363d);
 
-  if (shop) shop.build({ body, paint, brake, M, extrude: extrudeSide, anim: f => anims.push(f) });
+  if (shop) { shop.build({ body, paint, brake, mat: real, anim: f => anims.push(f) }); fuse(body); }
   else {
   const W = 1.66;
   const lower = (len: number): [number, number][] => [
@@ -253,6 +266,12 @@ export function buildCar(given: Partial<CarLook> | undefined, opts: { ghost?: bo
     const spin = new THREE.Group();
     spin.scale.set(wl.width ?? 1, scale, scale);
     pivot.add(spin);
+    if (shop) {
+      if (!wl.hidden) { const wheel = buildWheel({ mat: real }, wl, WHEEL_RADIUS, 0.26, x > 0 ? 1 : -1); fuse(wheel); spin.add(wheel); }
+      root.add(pivot);
+      wheels.push(pivot); spinners.push(spin);
+      continue;
+    }
     const tyre = new THREE.Mesh(tyreG, black);
     tyre.castShadow = true;
     spin.add(tyre);
@@ -285,5 +304,5 @@ export function buildCar(given: Partial<CarLook> | undefined, opts: { ghost?: bo
 
 export function disposeCar(c: CarMeshes) {
   c.root.traverse(o => { const m = o as THREE.Mesh; if (m.geometry) m.geometry.dispose(); });
-  c.allMats.forEach(m => m.dispose());
+  c.allMats.forEach(m => { (m as THREE.MeshLambertMaterial).map?.dispose(); m.dispose(); });
 }

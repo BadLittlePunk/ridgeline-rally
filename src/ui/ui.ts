@@ -3,10 +3,11 @@ import { Game, State, fmtTime, todayKey, dailySeed, dailyNumber, biomeForSeed, M
 import { store, ACHIEVEMENTS, BODIES, WHEELS, TRAILS, ACCESSORIES, PAINTS, isUnlocked, Item } from '../game/storage';
 import { net, hub, RoomInfo, BoardEntry, HubTrack } from '../game/net';
 import type { FinishInfo } from '../game/game';
-import { MEDAL_ICON, levelOf, xpForLevel, weeklySeed, weekKey, TUTORIAL_TRACK } from '../game/features';
+import { levelOf, xpForLevel, weeklySeed, weekKey, TUTORIAL_TRACK } from '../game/features';
 import { STRIPES, STICKERS, CLASS_REQ, reqLabel, buyCar } from '../game/storage';
 import { SHOP_CARS, ShopBody, shopCar } from '../vehicle/shopCars';
 
+const medalDot = (m: number) => m ? `<i class="medal m${m}" title="${['', 'Bronze', 'Silver', 'Gold', 'Author'][m]}"></i>` : '';
 const money = (n: number) => '$' + Math.round(n).toLocaleString();
 import { CAR_CLASSES, CarClass } from '../vehicle/physics';
 import type { PhotoMode } from '../game/photo';
@@ -44,11 +45,11 @@ export class UI {
       },
       hint: t => { const el = $('hudHint'); el.classList.toggle('hidden', !t); if (t) el.textContent = t; },
       driftEvent: e => {
-        if (e.kind === 'bank') this.toast(`💨 +${e.value.toLocaleString()}`, 'Drift banked');
-        else if (e.kind === 'lost') this.toast(`💥 Chain lost`, `-${e.value.toLocaleString()} points`);
+        if (e.kind === 'bank') this.toast(`+${e.value.toLocaleString()}`, 'Drift banked');
+        else if (e.kind === 'lost') this.toast(`Chain lost`, `-${e.value.toLocaleString()} points`);
       },
       chat: (name, text, emote) => this.addChat(name, text, !!emote),
-      mpFinish: (name, time) => { this.mpResults.push({ name, time }); this.toast(`🏁 ${name}`, `finished in ${fmtTime(time)}`); this.renderMpResults(); },
+      mpFinish: (name, time) => { this.mpResults.push({ name, time }); this.toast(`${name}`, `finished in ${fmtTime(time)}`); this.renderMpResults(); },
     };
     document.addEventListener('click', e => {
       const el = (e.target as HTMLElement).closest<HTMLElement>('[data-act]');
@@ -139,12 +140,12 @@ export class UI {
       case 'open-tracks': this.openTracks(); break;
       case 'open-hub': this.openHub(); break;
       case 'play-weekly': await g.load(weeklySeed(), 'weekly', `Weekly ${weekKey().slice(5)}`, 'ready'); break;
-      case 'play-drift': { const d = todayKey(); await g.load(dailySeed(d), 'drift', `Drift #${dailyNumber(d)}`, 'ready'); this.toast('💨 Drift mode', 'Score points by drifting — chain drifts for a multiplier, crashing loses the chain'); break; }
+      case 'play-drift': { const d = todayKey(); await g.load(dailySeed(d), 'drift', `Drift #${dailyNumber(d)}`, 'ready'); this.toast('Drift mode', 'Score points by drifting — chain drifts for a multiplier, crashing loses the chain'); break; }
       case 'play-tutorial': await g.load('tutorial', 'tutorial', 'Driving School', 'ready', TUTORIAL_TRACK); break;
       case 'photo': $('pause').classList.add('hidden'); this.photo.enter(); break;
       case 'duel': {
         const link = g.duelLink();
-        try { await navigator.clipboard.writeText(link); this.toast('⚔ Challenge link copied', 'Send it to a friend — they race against your ghost'); } catch { prompt('Copy this link:', link); }
+        try { await navigator.clipboard.writeText(link); this.toast('Challenge link copied', 'Send it to a friend — they race against your ghost'); } catch { prompt('Copy this link:', link); }
         break;
       }
       case 'editor-exit': this.editor.close(); await this.quitToMenu(); break;
@@ -215,7 +216,7 @@ export class UI {
     $('menuCash').textContent = money(store.profile.cash);
     const rec = store.record(seed);
     $('dailyPB').textContent = fmtTime(rec?.best);
-    $('dailyMedal').textContent = MEDAL_ICON[store.profile.medals[seed] ?? 0];
+    $('dailyMedal').innerHTML = medalDot(store.profile.medals[seed] ?? 0);
     const xp = store.profile.xp, lvl = levelOf(xp), a = xpForLevel(lvl), b2 = xpForLevel(lvl + 1);
     $('profileLevel').textContent = 'Lv ' + lvl;
     ($('xpFill') as HTMLElement).style.width = Math.round(((xp - a) / (b2 - a)) * 100) + '%';
@@ -225,7 +226,8 @@ export class UI {
     const ctx = c.getContext('2d')!;
     if (g.minimapBase && g.seed === seed) { ctx.drawImage(g.minimapBase, 30, 30, 300, 300 * 110 / 150, 0, 0, 150, 110); }
     const online = await net.ping();
-    $('netStatus').textContent = online ? '🟢 online' : '⚪ offline (local records)';
+    $('netStatus').classList.toggle('on', online);
+    $('netStatus').textContent = online ? 'Online' : 'Offline, times saved on this device';
     const b = await net.leaderboard(seed);
     $('dailyWR').textContent = b.entries[0] ? `${fmtTime(b.entries[0].time)}` : '—';
     this.updateCountdown();
@@ -272,7 +274,7 @@ export class UI {
     }).join('');
     this.openModal('My tracks', `${rows || '<div class="note">No saved tracks yet — build one in the Track Builder!</div>'}
       <div class="field">Open a shared track link<input type="text" id="tCode" placeholder="Paste a ?track=… link" /></div>
-      <div class="btn-row"><button class="btn" id="tOpen">Race shared track</button><button class="btn primary" id="tNew">🛠 New track</button></div>`);
+      <div class="btn-row"><button class="btn" id="tOpen">Race shared track</button><button class="btn primary" id="tNew">New track</button></div>`);
     const find = (id: string) => list.find(t => t.id === id)!;
     $('modalBody').querySelectorAll<HTMLElement>('[data-tplay]').forEach(b => b.onclick = async () => { const t = find(b.dataset.tplay!); this.closeModal(); await this.game.load(trackSeed(t.def), 'track', t.def.name, 'ready', t.def); });
     $('modalBody').querySelectorAll<HTMLElement>('[data-tedit]').forEach(b => b.onclick = async () => { const t = find(b.dataset.tedit!); this.closeModal(); await this.editor.open(t.def, t.id); });
@@ -368,7 +370,7 @@ export class UI {
   // ------------------------------------------------------------------ community tracks
   async openHub() {
     this.openModal('Community tracks', `<div id="hubToday"></div><div class="tabs" id="hubTabs"><button class="on" data-ht="top">Top rated</button><button data-ht="new">Newest</button></div><div id="hubList"><div class="note">Loading…</div></div>
-      <div class="note">Build a track in the 🛠 Builder and press Publish to share it here.</div>`);
+      <div class="note">Build a track in the Builder and press Publish to share it here.</div>`);
     if (!(await net.ping())) { $('hubList').innerHTML = '<div class="err">The community hub needs the online server.</div>'; return; }
     const row = (t: HubTrack) => `<div class="row"><span class="nm">${esc(t.name)} <small class="muted">by ${esc(t.author || 'someone')} · ${t.plays} plays</small></span>
       <span class="stars">${t.votes ? '★'.repeat(Math.round(t.rating)) + '☆'.repeat(5 - Math.round(t.rating)) : '<small class="muted">unrated</small>'}</span>
@@ -382,7 +384,7 @@ export class UI {
       await this.game.load(trackSeed(t.def), 'track', t.name, 'ready', t.def);
     });
     const today = await hub.today();
-    if (today) { cache.push(today); $('hubToday').innerHTML = `<div class="hub-today"><div class="label">⭐ Track of the day</div>${row(today)}</div>`; }
+    if (today) { cache.push(today); $('hubToday').innerHTML = `<div class="hub-today"><div class="label">Track of the day</div>${row(today)}</div>`; }
     const load = async (sort: 'top' | 'new') => {
       const list = await hub.tracks(sort);
       cache = [...(today ? [today] : []), ...list];
@@ -510,7 +512,7 @@ export class UI {
     $('lobbyType').textContent = r.isPublic ? 'public' : 'private';
     const me = store.profile.id;
     const sorted = [...r.players].sort((a, b) => (a.finished ?? 1e12) - (b.finished ?? 1e12));
-    $('lobbyPlayers').innerHTML = sorted.map(p => `<div class="row ${p.id === me ? 'me' : ''}"><span class="nm">${p.id === r.host ? '👑 ' : ''}${esc(p.name)}</span><span class="tm">${p.finished ? fmtTime(p.finished) : ''}</span></div>`).join('');
+    $('lobbyPlayers').innerHTML = sorted.map(p => `<div class="row ${p.id === me ? 'me' : ''}"><span class="nm">${p.id === r.host ? '<small class="muted">host </small>' : ''}${esc(p.name)}</span><span class="tm">${p.finished ? fmtTime(p.finished) : ''}</span></div>`).join('');
     const isHost = r.host === me;
     const btn = $<HTMLButtonElement>('mpStartBtn');
     btn.disabled = !isHost || r.state === 'countdown' || r.state === 'racing';
@@ -540,12 +542,12 @@ export class UI {
     const reqName = (id?: string) => ACHIEVEMENTS.find(a => a.id === id)?.name ?? '';
     const items = <T extends string>(list: Item<T>[], cur: T, key: 'body' | 'wheels' | 'trail' | 'accessory' | 'stripe' | 'sticker') => list.map(it => {
       const ok = isUnlocked(it.req);
-      return `<div class="gitem ${it.id === cur ? 'on' : ''} ${ok ? '' : 'locked'}" data-k="${key}" data-v="${it.id}" data-ok="${ok}">${ok ? '' : '🔒 '}${it.name}${ok ? '' : `<small>Unlock: ${reqLabel(it.req, reqName)}</small>`}</div>`;
+      return `<div class="gitem ${it.id === cur ? 'on' : ''} ${ok ? '' : 'locked'}" data-k="${key}" data-v="${it.id}" data-ok="${ok}">${ok ? '' : ''}${it.name}${ok ? '' : `<small>Unlock: ${reqLabel(it.req, reqName)}</small>`}</div>`;
     }).join('');
     switch (this.gtab) {
       case 'class': body.innerHTML = (Object.keys(CAR_CLASSES) as CarClass[]).map(c => {
         const ok = isUnlocked(CLASS_REQ[c]);
-        return `<div class="gitem class-card ${p.carClass === c ? 'on' : ''} ${ok ? '' : 'locked'}" data-k="carClass" data-v="${c}" data-ok="${ok}">${ok ? '' : '🔒 '}${CAR_CLASSES[c].name}<small>${CAR_CLASSES[c].desc}${ok ? '' : ' · Unlock: ' + reqLabel(CLASS_REQ[c], reqName)}</small></div>`;
+        return `<div class="gitem class-card ${p.carClass === c ? 'on' : ''} ${ok ? '' : 'locked'}" data-k="carClass" data-v="${c}" data-ok="${ok}">${ok ? '' : ''}${CAR_CLASSES[c].name}<small>${CAR_CLASSES[c].desc}${ok ? '' : ' · Unlock: ' + reqLabel(CLASS_REQ[c], reqName)}</small></div>`;
       }).join(''); break;
       case 'livery': body.innerHTML = `<div class="label" style="grid-column:span 2">Stripes</div>` + items(STRIPES, look.stripe ?? 'none', 'stripe')
         + `<div class="label" style="grid-column:span 2">Stripe colour</div>` + PAINTS.map(c => `<div class="gitem ${c === look.color2 ? 'on' : ''}" data-k="color2" data-v="${c}" data-ok="true"><div class="swatch" style="height:26px;background:#${c.toString(16).padStart(6, '0')}"></div></div>`).join('')
@@ -556,7 +558,7 @@ export class UI {
       case 'trail': body.innerHTML = items(TRAILS, look.trail, 'trail'); break;
       case 'accessory': body.innerHTML = items(ACCESSORIES, look.accessory, 'accessory'); break;
       case 'paint': body.innerHTML = PAINTS.map(c => `<div class="gitem ${c === look.paint ? 'on' : ''}" data-k="paint" data-v="${c}" data-ok="true"><div class="swatch" style="background:#${c.toString(16).padStart(6, '0')}"></div></div>`).join(''); break;
-      case 'achievements': body.innerHTML = ACHIEVEMENTS.map(a => `<div class="gitem ach ${p.achievements[a.id] ? 'on' : 'locked'}"><span class="ic">${p.achievements[a.id] ? '🏅' : '🔒'}</span><div>${a.name}<small>${a.desc}</small></div></div>`).join(''); break;
+      case 'achievements': body.innerHTML = ACHIEVEMENTS.map(a => `<div class="gitem ach ${p.achievements[a.id] ? 'on' : 'locked'}"><i class="medal ${p.achievements[a.id] ? 'm3' : 'm0'}"></i><div>${a.name}<small>${a.desc}</small></div></div>`).join(''); break;
     }
     body.querySelectorAll<HTMLElement>('[data-k]').forEach(el => el.onclick = () => {
       if (el.dataset.ok !== 'true') { this.toast('Locked', 'Earn the award to unlock this item'); return; }
@@ -597,7 +599,7 @@ export class UI {
       p.look.body = car.id;
       store.saveProfile();
       g.rebuildCar();
-      if (isNew) { g.audio.ensure(); g.audio.finish(); this.toast(`🎉 ${car.name} is yours!`, 'You are driving it now. Swap cars any time in the Garage.'); }
+      if (isNew) { g.audio.ensure(); g.audio.finish(); this.toast(`${car.name} is yours!`, 'You are driving it now. Swap cars any time in the Garage.'); }
       this.renderShop();
     };
   }
@@ -625,13 +627,12 @@ export class UI {
       $('resRank').textContent = info.drift.rank ? `#${info.drift.rank} of ${info.drift.total}` : '—';
     }
     const m = info.medals;
-    $('resMedal').innerHTML = info.drift || !m.author ? '' : `<span class="big">${MEDAL_ICON[info.medal] || '—'}</span>`
-      + [['🥉', m.bronze, 1], ['🥈', m.silver, 2], ['🥇', m.gold, 3], ['💎', m.author, 4]].map(([ic, t, lv]) => `<span class="${info.medal >= (lv as number) ? 'got' : ''}">${ic} ${fmtTime(t as number)}</span>`).join('');
+    $('resMedal').innerHTML = info.drift || !m.author ? '' : [m.bronze, m.silver, m.gold, m.author].map((t, i) => `<span class="${info.medal >= i + 1 ? 'got' : ''}">${medalDot(i + 1)}${fmtTime(t)}</span>`).join('');
     const c = info.cash, parts = [`finish ${money(c.finish)}`];
     if (c.medal) parts.push(`medal ${money(c.medal)}`);
     if (c.drift) parts.push(`drifts ${money(c.drift)}`);
     $('resCash').textContent = `+${money(c.finish + c.medal + c.drift)} (${parts.join(' · ')})`;
-    $('resXp').textContent = `+${Math.round(info.xp)} XP · Level ${levelOf(store.profile.xp)}${info.levelUp ? ' ⭐ LEVEL UP!' : ''}`;
+    $('resXp').textContent = `+${Math.round(info.xp)} XP · Level ${levelOf(store.profile.xp)}${info.levelUp ? ' LEVEL UP!' : ''}`;
     const tid = g.mode === 'track' ? g.hubTrackId : null;
     $('resRate').classList.toggle('hidden', !tid);
     if (tid) {
@@ -667,6 +668,10 @@ export class UI {
   private hudLoop() {
     const mm = $<HTMLCanvasElement>('minimap').getContext('2d')!;
     let lastCp = -1;
+    const last = new Map<string, string>();
+    const set = (id: string, v: string) => { if (last.get(id) !== v) { last.set(id, v); $(id).textContent = v; } };
+    let centre = '', boostW = -1, mapAt = 0, arc = -1;
+    const gs = document.getElementById('gaugeSpeed') as unknown as SVGElement, gb = document.getElementById('gaugeBoost') as unknown as SVGElement;
     const tick = () => {
       requestAnimationFrame(tick);
       const g = this.game;
@@ -674,37 +679,42 @@ export class UI {
       if (!g.world) return;
       const h = g.hud();
       const mph = store.settings.units === 'mph';
-      $('hudTimer').textContent = fmtTime(g.state === 'replay' ? h.replayT * 1000 : h.time);
-      $('hudSpeed').textContent = String(Math.round(h.speed * (mph ? 2.237 : 3.6)));
-      $('hudUnits').textContent = mph ? 'mph' : 'km/h';
-      $('hudGear').textContent = String(h.gear);
-      ($('boostFill') as HTMLElement).style.width = Math.round(h.boost * 100) + '%';
-      $('hudSurface').textContent = h.surface;
-      $('cpCount').textContent = `${h.cp}/${h.cpTotal}`;
-      $('cpDist').textContent = `${Math.round(h.nextDist)} m`;
-      $('hudCoins').textContent = `${h.coins.got}/${h.coins.total}`;
-      $('hudCash').textContent = money(store.profile.cash);
-      if (h.drift) { $('driftScore').textContent = h.drift.score.toLocaleString(); $('driftChain').textContent = h.drift.chain > 0 ? `+${h.drift.chain.toLocaleString()}  x${h.drift.combo}` : ''; }
+      set('hudTimer', fmtTime(g.state === 'replay' ? h.replayT * 1000 : h.time));
+      set('hudSpeed', String(Math.round(h.speed * (mph ? 2.237 : 3.6))));
+      set('hudUnits', mph ? 'mph' : 'km/h');
+      set('hudGear', String(h.gear));
+      const sp = Math.round(Math.min(1, h.speed / 46) * 100);
+      if (sp !== arc) { arc = sp; gs.style.strokeDasharray = `${sp} 200`; }
+      const bw = Math.round(h.boost * 100);
+      if (bw !== boostW) { boostW = bw; gb.style.strokeDasharray = `${bw} 200`; }
+      set('hudSurface', h.surface);
+      set('cpCount', `${h.cp}/${h.cpTotal}`);
+      set('cpDist', `${Math.round(h.nextDist)} m`);
+      set('hudCoins', `${h.coins.got}/${h.coins.total}`);
+      set('hudCash', money(store.profile.cash));
+      if (h.drift) { set('driftScore', h.drift.score.toLocaleString()); set('driftChain', h.drift.chain > 0 ? `+${h.drift.chain.toLocaleString()}  x${h.drift.combo}` : ''); }
       if (lastCp !== h.cp + h.cpTotal * 100) {
         lastCp = h.cp + h.cpTotal * 100;
         $('cpPips').innerHTML = Array.from({ length: h.cpTotal }, (_, i) => `<i class="${i < h.cp ? 'on' : ''}"></i>`).join('');
       }
       const gh = $('hudGhost');
-      if (h.ghost) { gh.textContent = `${h.ghost.ahead ? 'AHEAD' : 'BEHIND'} of ghost · ${Math.round(h.ghost.meters)} m`; gh.className = 'hud-ghost ' + (h.ghost.ahead ? 'ahead' : 'behind'); }
-      else gh.textContent = '';
+      if (h.ghost) { const t = `${h.ghost.ahead ? 'AHEAD' : 'BEHIND'} of ghost · ${Math.round(h.ghost.meters)} m`; if (last.get('gh') !== t) { last.set('gh', t); gh.textContent = t; gh.className = 'hud-ghost ' + (h.ghost.ahead ? 'ahead' : 'behind'); } }
+      else if (last.get('gh')) { last.set('gh', ''); gh.textContent = ''; }
       // centre messages
-      const c = $('hudCenter');
+      let html = '';
       if (g.state === 'ready') {
-        c.innerHTML = `<div class="start-card"><h3>Drive to start</h3><div class="keys"><span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> drive</span><span><kbd>Space</kbd> handbrake / drift</span><span><kbd>Shift</kbd> boost</span><span><kbd>J</kbd> jump</span></div><div class="keys" style="margin-top:6px;color:#8b7a68"><span><kbd>R</kbd> recover</span><span><kbd>F</kbd> restart</span><span><kbd>C</kbd> camera</span><span><kbd>G</kbd> ghost</span><span><kbd>Esc</kbd> pause</span></div></div>`;
+        html = `<div class="start-card"><h3>Drive to start</h3><div class="keys"><span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>drive</span><span><kbd>Space</kbd>drift</span><span><kbd>Shift</kbd>boost</span><span><kbd>J</kbd>jump</span><span><kbd>R</kbd>recover</span><span><kbd>F</kbd>restart</span><span><kbd>C</kbd>camera</span></div></div>`;
       } else if (g.state === 'countdown') {
         const remain = Math.ceil((g.countdownAt - performance.now()) / 1000);
-        c.innerHTML = `<div class="big">${remain > 0 ? remain : 'GO!'}</div>`;
+        html = `<div class="big">${remain > 0 ? remain : 'GO!'}</div>`;
       } else if (g.state === 'racing' && h.time < 900 && g.mode === 'multi') {
-        c.innerHTML = `<div class="big">GO!</div>`;
-      } else c.innerHTML = '';
-      if (store.settings.showMinimap) g.drawMinimap(mm, 180);
+        html = `<div class="big">GO!</div>`;
+      }
+      if (html !== centre) { centre = html; $('hudCenter').innerHTML = html; }
+      const now = performance.now();
+      if (store.settings.showMinimap && now - mapAt > 45) { mapAt = now; g.drawMinimap(mm, 180); }
       if (g.state === 'replay' && g.lastRun) {
-        $('replayTime').textContent = fmtTime(h.replayT * 1000);
+        set('replayTime', fmtTime(h.replayT * 1000));
         $<HTMLInputElement>('replaySeek').value = String(Math.round((h.replayT * 1000 / g.lastRun.time) * 1000));
       }
     };

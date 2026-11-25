@@ -1,3 +1,9 @@
+import '@fontsource/barlow/latin-500.css';
+import '@fontsource/barlow/latin-600.css';
+import '@fontsource/barlow/latin-700.css';
+import '@fontsource/barlow-condensed/latin-600.css';
+import '@fontsource/barlow-condensed/latin-700.css';
+import '@fontsource/barlow-condensed/latin-700-italic.css';
 import { Game, todayKey, dailySeed, dailyNumber, Mode } from './game/game';
 import { UI } from './ui/ui';
 import { net } from './game/net';
@@ -48,7 +54,7 @@ Object.assign(window as any, { game, editor, music });
     else if (map.startsWith('daily-')) await game.load(map, map === dailySeed(d) ? 'daily' : 'past', `#${dailyNumber(map.slice(6))}`, 'ready');
     else if (map.startsWith('weekly-')) await game.load(map, 'weekly', `Weekly ${map.slice(12)}`, 'ready');
     else await game.load(map, mode === 'random' ? 'random' : 'custom', 'Challenge', 'ready');
-    ui.toast('⚔ Ghost challenge', 'Beat your friend\'s ghost to the finish!');
+    ui.toast('Ghost challenge', 'Beat your friend\'s ghost to the finish!');
     void weekKey;
   } else if (def) {
     await game.load(trackSeed(def), 'track', def.name, 'ready', def);
