@@ -20,6 +20,9 @@ interface Sdk {
     settings: { muteAudio: boolean; disableChat: boolean };
     addSettingsChangeListener(f: (s: { muteAudio: boolean; disableChat: boolean }) => void): void;
     inviteLink(p: Record<string, string>): string;
+    showInviteButton(p: Record<string, string>): string;
+    hideInviteButton(): void;
+    isInstantMultiplayer?: boolean;
     getInviteParam(name: string): string | null;
   };
   ad: { requestAd(type: Ad, cb: { adStarted?: () => void; adFinished?: () => void; adError?: (e: { code: string }) => void }): void };
@@ -81,6 +84,12 @@ export const portal = {
     if (sdk) { try { return sdk.game.inviteLink(params); } catch { /* fall through */ } }
     return `${location.origin}${location.pathname}?${new URLSearchParams(params)}`;
   },
+  /** CrazyGames' own invite button, shown while the player is in a room. */
+  showInvite(params: Record<string, string>) { try { sdk?.game.showInviteButton(params); } catch { /* ignore */ } },
+  hideInvite() { try { sdk?.game.hideInviteButton(); } catch { /* ignore */ } },
+  /** True when the player opened the game from CrazyGames' "play with friends" (instant multiplayer). */
+  get instantMultiplayer() { try { return !!sdk?.game.isInstantMultiplayer; } catch { return false; } },
+
   param(name: string): string | null {
     if (sdk) { try { const v = sdk.game.getInviteParam(name); if (v) return v; } catch { /* ignore */ } }
     return new URLSearchParams(location.search).get(name);

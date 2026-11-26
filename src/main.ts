@@ -64,6 +64,7 @@ Object.assign(window as any, { game, editor, music });
   const params = { get: (k: string) => portal.param(k) };
   const room = params.get('room');
   if (room) ui.joinFromLink(room);
+  else if (portal.instantMultiplayer) ui.startInstantRoom();
   const shared = params.get('track');
   const def = shared ? decodeTrack(shared) : null;
   if (shared && !def) ui.toast('Could not open that track link');

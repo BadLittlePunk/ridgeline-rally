@@ -549,13 +549,29 @@ export class UI {
     $('mpJoin').onclick = () => { saveName(); const c = $<HTMLInputElement>('mpCode').value.trim(); if (c.length >= 4) { this.closeModal(); g.mp.join(c); } };
   }
 
+  /** CrazyGames instant multiplayer: go straight into a new private room. The free server can take a while to wake up. */
+  async startInstantRoom() {
+    const g = this.game;
+    this.toast('Starting a private room…', 'Invite friends with the invite button');
+    for (let i = 0; i < 8; i++) {
+      if (await g.mp.connect()) { this.mpResults = []; g.mp.create('m-' + Math.random().toString(36).slice(2, 8), false); return; }
+      await new Promise(r => setTimeout(r, 2500));
+    }
+    this.toast('Multiplayer server unavailable', 'Try Multiplayer from the menu in a minute');
+  }
+
   async joinFromLink(code: string) {
     const ok = await this.game.mp.connect();
     if (ok) this.game.mp.join(code); else this.toast('Multiplayer server unavailable', 'Run npm run dev to enable online rooms');
   }
 
+  private inviteShown = '';
   private renderRoom(r: RoomInfo | null) {
     const g = this.game;
+    if (IS_CRAZYGAMES) { // CrazyGames' invite button while in a room
+      const code = r?.code ?? '';
+      if (code !== this.inviteShown) { if (code) portal.showInvite({ room: code }); else portal.hideInvite(); this.inviteShown = code; }
+    }
     if (!r) { $('lobby').classList.add('hidden'); return; }
     $('lobbyCode').textContent = r.code;
     $('lobbyType').textContent = r.isPublic ? 'public' : 'private';
