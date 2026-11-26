@@ -23,6 +23,9 @@ interface Sdk {
     showInviteButton(p: Record<string, string>): string;
     hideInviteButton(): void;
     isInstantMultiplayer?: boolean;
+    updateRoom(p: { roomId?: string; isJoinable?: boolean; inviteParams?: Record<string, string> }): void;
+    leftRoom(): void;
+    addJoinRoomListener(f: (params: Record<string, string>) => void): void;
     getInviteParam(name: string): string | null;
   };
   ad: { requestAd(type: Ad, cb: { adStarted?: () => void; adFinished?: () => void; adError?: (e: { code: string }) => void }): void };
@@ -31,6 +34,7 @@ interface Sdk {
 }
 
 let sdk: Sdk | null = null;
+let roomTimer = 0, roomSent = '';
 let playing = false, loading = false;
 
 /** Safe wrapper: every call is a no-op on the normal website or if the SDK is unavailable. */
@@ -87,6 +91,26 @@ export const portal = {
   /** CrazyGames' own invite button, shown while the player is in a room. */
   showInvite(params: Record<string, string>) { try { sdk?.game.showInviteButton(params); } catch { /* ignore */ } },
   hideInvite() { try { sdk?.game.hideInviteButton(); } catch { /* ignore */ } },
+  /** Keep CrazyGames told which room the player is in, so friends can join from the CrazyGames page.
+   *  Sent a moment after the last change (the SDK refuses calls closer than 250 ms apart). */
+  room(r: { code: string; joinable: boolean } | null) {
+    if (!sdk) return;
+    const key = r ? `${r.code}|${r.joinable}` : '';
+    if (key === roomSent) return;
+    clearTimeout(roomTimer);
+    roomTimer = window.setTimeout(() => {
+      const was = roomSent;
+      roomSent = key;
+      try {
+        if (r) sdk!.game.updateRoom({ roomId: r.code, isJoinable: r.joinable, inviteParams: { room: r.code } });
+        else if (was) sdk!.game.leftRoom();
+      } catch { roomSent = was; }
+    }, 300);
+  },
+  /** A friend clicked "join" on CrazyGames while the game was already open. */
+  onJoinRoom(f: (code: string) => void) {
+    try { sdk?.game.addJoinRoomListener(p => { if (p?.room) f(String(p.room)); }); } catch { /* ignore */ }
+  },
   /** True when the player opened the game from CrazyGames' "play with friends" (instant multiplayer). */
   get instantMultiplayer() { try { return !!sdk?.game.isInstantMultiplayer; } catch { return false; } },
 

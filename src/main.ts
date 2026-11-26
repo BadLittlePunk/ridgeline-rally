@@ -56,6 +56,7 @@ Object.assign(window as any, { game, editor, music });
     ui.applyVolume();
     portal.onSettings(() => { ui.applyVolume(); syncChat(); });
     portal.loading(true);
+    portal.onJoinRoom(code => ui.joinRoomNow(code));
   }
   net.ping();
   const d = todayKey();

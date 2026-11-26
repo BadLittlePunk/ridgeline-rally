@@ -560,6 +560,15 @@ export class UI {
     this.toast('Multiplayer server unavailable', 'Try Multiplayer from the menu in a minute');
   }
 
+  /** Join a friend's room from the CrazyGames page while already playing. */
+  async joinRoomNow(code: string) {
+    const g = this.game;
+    if (g.mp.room?.code === code) return;
+    if (g.mp.room) { g.mp.leave(); g.clearRemotes(); this.renderRoom(null); }
+    g.setPaused(false); $('pause').classList.add('hidden'); $('results').classList.add('hidden'); this.closeModal();
+    await this.joinFromLink(code);
+  }
+
   async joinFromLink(code: string) {
     const ok = await this.game.mp.connect();
     if (ok) this.game.mp.join(code); else this.toast('Multiplayer server unavailable', 'Run npm run dev to enable online rooms');
@@ -571,6 +580,7 @@ export class UI {
     if (IS_CRAZYGAMES) { // CrazyGames' invite button while in a room
       const code = r?.code ?? '';
       if (code !== this.inviteShown) { if (code) portal.showInvite({ room: code }); else portal.hideInvite(); this.inviteShown = code; }
+      portal.room(r ? { code: r.code, joinable: r.players.length < 8 } : null);
     }
     if (!r) { $('lobby').classList.add('hidden'); return; }
     $('lobbyCode').textContent = r.code;
