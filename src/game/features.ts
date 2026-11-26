@@ -76,6 +76,20 @@ export const TUTORIAL_TRACK: TrackDef = {
   ramps: [], pads: [], banking: true,
 };
 
+/** The same hints for phones and tablets (on-screen buttons instead of keys). */
+export const TUTORIAL_TIPS_TOUCH: string[] = [
+  'Hold ▲ to accelerate and ◀ ▶ to steer. Follow the road to the first checkpoint gate.',
+  'Brake with ◼ before corners. Slow in, fast out!',
+  'Drift! Tap DRIFT while turning, then keep ▲ held and steer into the slide.',
+  'Steer the other way to straighten out of a drift.',
+  'Drifting and airtime fill your boost bar. Hold BOOST on the straights.',
+  'Tap JUMP to hop. In the air, ▲ ◼ tilt the nose and ◀ ▶ rotate.',
+  'Stuck or upside down? The game puts you back on the road.',
+  'Hunt for gold coins hidden off the racing line on every map!',
+  'Beat the medal times — bronze, silver, gold and the 💎 author time.',
+  'Nice driving! Time to race for real.',
+];
+
 /** Hints shown as the player passes checkpoints (index = checkpoints passed). */
 export const TUTORIAL_TIPS: string[] = [
   'Hold W to accelerate and A / D to steer. Follow the road to the first checkpoint gate.',

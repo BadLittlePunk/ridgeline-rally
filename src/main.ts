@@ -60,7 +60,10 @@ Object.assign(window as any, { game, editor, music });
   }
   net.ping();
   const d = todayKey();
-  await game.load(dailySeed(d), 'daily', `#${dailyNumber(d)}`, 'menu');
+  // CrazyGames: new players go straight into the driving school (with a skip button)
+  const invited = !!(portal.param('room') || portal.param('duel') || portal.param('track') || portal.instantMultiplayer);
+  if (IS_CRAZYGAMES && !store.profile.tutorialDone && !invited) await ui.startTutorial();
+  else await game.load(dailySeed(d), 'daily', `#${dailyNumber(d)}`, 'menu');
   portal.loading(false);
   const params = { get: (k: string) => portal.param(k) };
   const room = params.get('room');

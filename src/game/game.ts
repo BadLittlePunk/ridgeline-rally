@@ -1,6 +1,7 @@
 // Game controller: owns the renderer, the current world, the player car, race flow,
 // ghosts, replays and multiplayer presence.
 import * as THREE from 'three';
+import { portal, IS_CRAZYGAMES } from '../platform';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { World, TrackDef } from '../world/gen';
 import { WorldView } from '../world/view';
@@ -14,12 +15,14 @@ import { GameAudio } from './audio';
 import { Particles, SkidMarks } from './effects';
 import { Recorder, GhostCar, RunData, samplePose } from './ghost';
 import { store, checkAchievements, Achievement, addXp, addCash } from './storage';
-import { DriftScorer, medalFor, TUTORIAL_TIPS } from './features';
+import { DriftScorer, medalFor, TUTORIAL_TIPS as KEY_TIPS, TUTORIAL_TIPS_TOUCH } from './features';
+// phones get button names instead of keys in the CrazyGames build
+const TUTORIAL_TIPS = IS_CRAZYGAMES && matchMedia('(pointer: coarse)').matches ? TUTORIAL_TIPS_TOUCH : KEY_TIPS;
 import { levelOf } from './features';
 import { net, hub, Multiplayer, RoomInfo } from './net';
 import { nameTagTexture } from '../world/textures';
 import { encodeTrack } from '../editor/tracks';
-import { portal } from '../platform';
+import { Rivals } from './rivals';
 
 export type Mode = 'daily' | 'past' | 'practice' | 'random' | 'custom' | 'multi' | 'track' | 'drift' | 'weekly' | 'tutorial' | 'testdrive';
 export const TEST_DRIVE_SECONDS = 60;
@@ -92,7 +95,9 @@ export interface UIHooks {
 
 export interface FinishInfo {
   time: number; pb: number | null; newPB: boolean; rank: number | null; total: number; wr: number | null; submitted: boolean;
-  cash: { finish: number; medal: number; drift: number };
+  cash: { finish: number; medal: number; drift: number; place?: number };
+  /** finishing position against the AI rivals (CrazyGames build) */
+  place?: number | null; field?: number;
   medal: number; medals: { author: number; gold: number; silver: number; bronze: number }; xp: number; levelUp: number;
   drift: { score: number; rank: number | null; total: number; best: number | null; pb: number } | null;
 }
@@ -129,6 +134,11 @@ export class Game {
   /** a car being tried out from the shop (mode 'testdrive') */
   testLook: CarLook | null = null;
   testLeft = 0;
+  /** AI rivals (CrazyGames build, single-player races) */
+  rivals: Rivals | null = null;
+  get rivalsOn() { return IS_CRAZYGAMES && ['daily', 'past', 'practice', 'random', 'weekly', 'track', 'custom'].includes(this.mode); }
+  /** start a single-player race with a 3-2-1 countdown (used when racing rivals) */
+  startCountdown() { this.countdownAt = performance.now() + 3200; this.lastCount = -1; this.setState('countdown'); }
 
   private payDrift(points: number) {
     if (this.mode === 'testdrive') return;
@@ -251,7 +261,7 @@ export class Game {
     this.ui.loading('Warming up…', 95);
     try { await Promise.race([this.renderer.compileAsync(this.scene, this.camera), new Promise(r => setTimeout(r, 3000))]); } catch { /* compiled on first use instead */ }
     this.ui.loading('Ready!', 100);
-    this.setState(then);
+    if (then === 'ready' && this.rivals) this.startCountdown(); else this.setState(then);
   }
 
   /** Terrain (and the road, if the track has points) for the track builder — no car, no race. */
@@ -280,6 +290,7 @@ export class Game {
     if (this.view) { this.scene.remove(this.view.group); this.view.dispose(); }
     this.view = null; this.world = null;
     this.clearGhost();
+    this.rivals?.dispose(); this.rivals = null;
     this.particles?.clear(); this.skids?.clear();
     if (this.replay) { this.replay.car.dispose(this.scene); this.replay = null; }
   }
@@ -352,6 +363,11 @@ export class Game {
     this.view?.setGateState(0);
     this.chase?.snap();
     this.skids.clear(); this.particles.clear();
+    this.rivals?.dispose(); this.rivals = null;
+    if (this.rivalsOn && this.world) {
+      const rideH = this.phys.pos.y - this.world.roads[0].samples[6].y;
+      this.rivals = new Rivals(this.world, this.scene, rideH, 6);
+    }
   }
 
   restart() {
@@ -359,7 +375,7 @@ export class Game {
     if (this.state === 'replay') this.exitReplay();
     if (this.mode === 'multi') { this.spawnAtStart(); this.setState('lobby'); return; }
     this.spawnAtStart();
-    this.setState('ready');
+    if (this.rivals) this.startCountdown(); else this.setState('ready');
   }
 
   recover() {
@@ -390,10 +406,15 @@ export class Game {
     this.ui?.state(s);
   }
 
-  setPaused(p: boolean) { this.paused = p; }
+  setPaused(p: boolean) {
+    // a solo countdown starts again after a pause, so it never jumps straight to GO
+    if (!p && this.paused && this.state === 'countdown' && this.mode !== 'multi') this.countdownAt = performance.now() + 3200;
+    this.paused = p;
+  }
 
   private beginRace() {
     this.setState('racing');
+    this.rivals?.start();
     if (this.mode === 'testdrive') return;
     if (this.mode === 'track' && this.hubTrackId) hub.played(this.hubTrackId);
     store.profile.stats.races++;
@@ -455,7 +476,10 @@ export class Game {
     const cash = { finish: Math.round(60 + this.world!.roads[0].length / 12), medal: [0, 50, 100, 200, 350][medal], drift: this.driftCash };
     if (this.mode === 'daily' || this.mode === 'past') cash.finish += 75;
     if (this.mode === 'weekly') cash.finish += 200;
-    addCash(cash.finish + cash.medal);
+    const place = this.rivals ? this.rivals.position(time) : null;
+    const field = this.rivals?.field;
+    if (place) (cash as FinishInfo['cash']).place = [0, 150, 75, 30, 0][place] ?? 0;
+    addCash(cash.finish + cash.medal + ((cash as FinishInfo['cash']).place ?? 0));
 
     // drift score
     let drift: FinishInfo['drift'] = null;
@@ -473,6 +497,7 @@ export class Game {
     if (this.mode === 'daily' || this.mode === 'past') xp += 150;
     if (this.mode === 'weekly') xp += 300;
     if (this.mode === 'tutorial') xp += 200;
+    if (place === 1) xp += 100;
     if (drift) xp += Math.min(600, drift.score / 80);
     store.saveProfile();
     const levelUp = addXp(xp);
@@ -493,7 +518,7 @@ export class Game {
       const res = await net.submit(newPB ? run : { ...run, time: pb, frames: store.ghost(key)?.frames ?? run.frames, splits: rec?.splits ?? run.splits });
       rank = res.rank; total = res.total; wr = res.wr; submitted = true;
     }
-    this.ui.finished({ time, pb, newPB, rank, total, wr, submitted, cash, medal, medals, xp, levelUp, drift: null });
+    this.ui.finished({ time, pb, newPB, rank, total, wr, submitted, cash, medal, medals, xp, levelUp, drift: null, place, field });
   }
 
   /** Link that loads this map with my ghost to beat. */
@@ -630,6 +655,10 @@ export class Game {
         }
         this.handleEvents();
       }
+      if (this.rivals) {
+        const bump = this.rivals.update(dt, this.raceTime, this.state === 'racing' || this.state === 'finished', { pos: this.phys.pos, vel: this.phys.vel, speed: this.phys.speed });
+        if (bump > 0.15) { this.audio.impact(Math.min(1, bump)); this.chase.addShake(Math.min(0.8, bump)); }
+      }
       if (this.phys.needsRecover) { this.recover(); this.ui.toast('Back on the road'); }
       if (this.mode !== 'testdrive') this.checkCoins();
       else if (this.state === 'racing' || this.state === 'ready') {
@@ -668,7 +697,7 @@ export class Game {
     if (this.ghost) {
       const gt = st === 'racing' || st === 'finished' ? this.raceTime / 1000 : 0;
       this.ghost.update(gt);
-      this.ghost.setVisible(this.ghostVisible && st !== 'replay' && st !== 'menu' && st !== 'garage');
+      this.ghost.setVisible(this.ghostVisible && !this.rivals && st !== 'replay' && st !== 'menu' && st !== 'garage');
     }
     for (const rc of this.remotes.values()) rc.update();
 
@@ -688,6 +717,7 @@ export class Game {
     }
 
     if (this.ghost) this.ghost.fadeFor(this.camera.position);
+    if (this.rivals) { this.rivals.setVisible(st !== 'replay' && st !== 'menu' && st !== 'garage'); this.rivals.fadeTags(this.camera.position); }
 
     // effects + audio
     this.updateEffects(dt);
@@ -914,7 +944,8 @@ export class Game {
       } else { ctx.beginPath(); ctx.arc(px, py, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); }
     };
     for (const rc of this.remotes.values()) dot(rc.meshes.root.position.x, rc.meshes.root.position.z, '#3d9be9', 4);
-    if (this.ghost && this.ghostVisible) dot(this.ghost.pos.x, this.ghost.pos.z, '#9fd8ff', 4);
+    if (this.ghost && this.ghostVisible && !this.rivals) dot(this.ghost.pos.x, this.ghost.pos.z, '#9fd8ff', 4);
+    if (this.rivals) for (const d of this.rivals.dots()) dot(d.x, d.z, d.color, 4);
     const p = this.state === 'replay' && this.replay ? this.replay.car.pos : this.phys.pos;
     const f = this.phys.forward(new THREE.Vector3());
     dot(p.x, p.z, '#ef6a4c', 5, Math.atan2(-f.x, f.z));

@@ -19,6 +19,8 @@ import { api, portal, IS_CRAZYGAMES } from '../platform';
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const esc = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 
+const ordinal = (n: number) => n + (n % 10 === 1 && n % 100 !== 11 ? 'st' : n % 10 === 2 && n % 100 !== 12 ? 'nd' : n % 10 === 3 && n % 100 !== 13 ? 'rd' : 'th');
+
 export class UI {
   private screens = ['menu', 'modal', 'garage', 'hud', 'pause', 'results', 'replayBar', 'lobby', 'loading', 'editor', 'shop'];
   private shopOpen = false;
@@ -35,7 +37,10 @@ export class UI {
     game.ui = {
       state: s => this.onState(s),
       loading: (t, p) => { $('loadText').textContent = t; $('loadBar').style.width = p + '%'; },
-      finished: info => this.showResults(info),
+      finished: info => {
+        if (IS_CRAZYGAMES && this.game.mode === 'tutorial') { this.toast('Driving school complete!', 'Now beat the other drivers'); setTimeout(() => this.finishTutorial(), 1400); return; }
+        this.showResults(info);
+      },
       toast: (t, s) => this.toast(t, s),
       delta: ms => this.showDelta(ms),
       room: r => this.renderRoom(r),
@@ -71,6 +76,7 @@ export class UI {
       this.renderGarage();
     });
     $<HTMLInputElement>('replaySeek').addEventListener('input', e => this.game.replaySeek(+(e.target as HTMLInputElement).value / 1000));
+    if (IS_CRAZYGAMES) this.buildPortalHud();
     this.hudLoop();
     const sendChat = () => { const i = $<HTMLInputElement>('chatIn'); const t = i.value.trim(); if (t && !portal.chatDisabled) { this.game.mp.chat(t); i.value = ''; } };
     $('chatSend').onclick = sendChat;
@@ -103,6 +109,7 @@ export class UI {
     $('hudDrift').classList.toggle('hidden', g.mode !== 'drift');
     if (s !== 'ready' && s !== 'racing' && s !== 'countdown') $('hudHint').classList.add('hidden');
     $('minimap').classList.toggle('hidden', !store.settings.showMinimap);
+    document.getElementById('skipTut')?.classList.toggle('hidden', !(g.mode === 'tutorial' && ['ready', 'racing'].includes(s)));
   }
 
   private togglePause() {
@@ -710,6 +717,79 @@ export class UI {
   }
 
   // ------------------------------------------------------------------ CrazyGames (only used in that build)
+  private lastPos = 0;
+  private fx: CanvasRenderingContext2D | null = null;
+  private streaks: { a: number; r: number; v: number; l: number }[] = [];
+  /** race position badge, overtake call-out, speed lines and the tutorial skip button */
+  private buildPortalHud() {
+    const hud = $('hud');
+    hud.insertAdjacentHTML('afterbegin', '<canvas id="speedFx" class="speed-fx"></canvas>');
+    hud.insertAdjacentHTML('beforeend', `
+      <div id="hudPos" class="hud-pos hidden"><b id="hudPosN">4</b><small id="hudPosOf">/4</small></div>
+      <div id="hudCall" class="hud-call"></div>
+      <button id="skipTut" class="btn skip-tut hidden">Skip tutorial<svg class="i" aria-hidden="true"><use href="#i-play"/></svg></button>`);
+    $('skipTut').onclick = () => this.finishTutorial();
+    const cv = $<HTMLCanvasElement>('speedFx');
+    const size = () => { cv.width = Math.round(innerWidth / 2); cv.height = Math.round(innerHeight / 2); };
+    size(); addEventListener('resize', size);
+    this.fx = cv.getContext('2d');
+    for (let i = 0; i < 46; i++) this.streaks.push({ a: Math.random() * Math.PI * 2, r: Math.random(), v: 0.6 + Math.random() * 0.8, l: 0.08 + Math.random() * 0.12 });
+  }
+  private callout(text: string, cls = '') {
+    const el = $('hudCall');
+    el.className = 'hud-call ' + cls; void el.offsetWidth; el.textContent = text; el.classList.add('show');
+  }
+  private portalHudTick() {
+    const g = this.game;
+    const live = !!g.rivals && ['countdown', 'racing', 'finished'].includes(g.state) && !g.paused;
+    const badge = $('hudPos');
+    badge.classList.toggle('hidden', !live);
+    if (live && g.rivals && g.state !== 'finished') {
+      const p = g.rivals.position(null);
+      if (g.state === 'racing' && this.lastPos && p < this.lastPos) { this.callout(p === 1 ? 'INTO THE LEAD!' : `OVERTAKE! P${p}`, p === 1 ? 'gold' : ''); g.audio.checkpoint(); badge.classList.remove('bump'); void badge.offsetWidth; badge.classList.add('bump'); }
+      if (g.state === 'racing' && this.lastPos && p > this.lastPos) this.callout(`P${p}`, 'lost');
+      this.lastPos = g.state === 'racing' ? p : 0;
+      $('hudPosN').textContent = String(p);
+      $('hudPosOf').textContent = '/' + g.rivals.field;
+      badge.classList.toggle('lead', p === 1);
+    }
+    // speed lines at high speed and while boosting
+    const x = this.fx; if (!x) return;
+    const W = x.canvas.width, H = x.canvas.height;
+    x.clearRect(0, 0, W, H);
+    if (g.state !== 'racing' || g.paused) return;
+    const sp = g.phys.speed, boost = g.phys.boosting;
+    const k = Math.min(1, Math.max(0, (sp - 24) / 16)) * 0.55 + (boost ? 0.45 : 0);
+    if (k <= 0.02) return;
+    const cx = W / 2, cy = H * 0.46, R = Math.hypot(W, H) * 0.55;
+    x.lineCap = 'round';
+    for (const s of this.streaks) {
+      s.r += s.v * 0.035 * (0.6 + k);
+      if (s.r > 1) { s.r = 0.25 + Math.random() * 0.2; s.a = Math.random() * Math.PI * 2; }
+      const r0 = R * s.r, r1 = R * Math.min(1.1, s.r + s.l * (0.5 + k));
+      const ca = Math.cos(s.a), sa = Math.sin(s.a);
+      x.strokeStyle = boost ? `rgba(255,214,120,${0.35 * k})` : `rgba(255,255,255,${0.28 * k})`;
+      x.lineWidth = 1 + 1.5 * k;
+      x.beginPath(); x.moveTo(cx + ca * r0, cy + sa * r0 * 0.75); x.lineTo(cx + ca * r1, cy + sa * r1 * 0.75); x.stroke();
+    }
+  }
+  /** First visit on CrazyGames: straight into the driving school. */
+  async startTutorial() {
+    await this.game.load('tutorial', 'tutorial', 'Driving School', 'ready', TUTORIAL_TRACK);
+    this.toast('Welcome to Ridgeline Rally!', 'A quick driving lesson, or skip it any time');
+  }
+  /** Tutorial done (or skipped): on to the first race against the rivals. */
+  private tutorialEnding = false;
+  async finishTutorial() {
+    if (this.tutorialEnding) return;
+    this.tutorialEnding = true;
+    store.profile.tutorialDone = true; store.saveProfile();
+    $('results').classList.add('hidden'); this.closeModal();
+    await this.playDaily(0);
+    this.toast('Race!', 'Beat the 3 other drivers to the finish');
+    this.tutorialEnding = false;
+  }
+
   private inAd = false;
   /** Game sound respects the CrazyGames mute setting and goes silent during ads. */
   applyVolume() {
@@ -759,7 +839,8 @@ export class UI {
   // ------------------------------------------------------------------ results
   private showResults(info: FinishInfo) {
     const g = this.game;
-    $('resTitle').textContent = g.mode === 'practice' ? 'Practice run' : `${g.label} complete`;
+    $('resTitle').textContent = info.place ? `${ordinal(info.place)} place${info.place === 1 ? '!' : ''}` : g.mode === 'practice' ? 'Practice run' : `${g.label} complete`;
+    $('resTitle').classList.toggle('win', info.place === 1);
     $('resTime').textContent = fmtTime(info.time);
     $('resBadge').classList.toggle('hidden', !info.newPB);
     $('resPB').textContent = fmtTime(info.pb);
@@ -783,9 +864,10 @@ export class UI {
     const c = info.cash, parts = [`finish ${money(c.finish)}`];
     if (c.medal) parts.push(`medal ${money(c.medal)}`);
     if (c.drift) parts.push(`drifts ${money(c.drift)}`);
-    $('resCash').textContent = `+${money(c.finish + c.medal + c.drift)} (${parts.join(' · ')})`;
-    this.offerDouble(c.finish + c.medal + c.drift);
-    if (info.newPB || info.medal >= 3) portal.happytime();
+    if (c.place) parts.push(`${ordinal(info.place!)} place ${money(c.place)}`);
+    $('resCash').textContent = `+${money(c.finish + c.medal + c.drift + (c.place ?? 0))} (${parts.join(' · ')})`;
+    this.offerDouble(c.finish + c.medal + c.drift + (c.place ?? 0));
+    if (info.newPB || info.medal >= 3 || info.place === 1) portal.happytime();
     $('resXp').textContent = `+${Math.round(info.xp)} XP · Level ${levelOf(store.profile.xp)}${info.levelUp ? ' LEVEL UP!' : ''}`;
     const tid = g.mode === 'track' ? g.hubTrackId : null;
     $('resRate').classList.toggle('hidden', !tid);
@@ -829,7 +911,7 @@ export class UI {
     const tick = () => {
       requestAnimationFrame(tick);
       const g = this.game;
-      if (IS_CRAZYGAMES) portal.gameplay(!g.paused && !this.inAd && ['ready', 'countdown', 'racing', 'lobby'].includes(g.state));
+      if (IS_CRAZYGAMES) { portal.gameplay(!g.paused && !this.inAd && ['ready', 'countdown', 'racing', 'lobby'].includes(g.state)); this.portalHudTick(); }
       if ($('hud').classList.contains('hidden') && g.state !== 'replay') return;
       if (!g.world) return;
       const h = g.hud();
