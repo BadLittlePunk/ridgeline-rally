@@ -252,3 +252,7 @@ body.is-supporter .chip.support { color: var(--sun); } body.is-supporter .chip.s
 a.btn { text-decoration: none; }
 .sitem.supp small { color: var(--sun); } .sitem.supp { border-style: dashed; } .sitem.supp.have { border-style: solid; }
 @media (max-width: 700px) { .chip.support span { display: none; } }
+
+/* shop test drive */
+.shop-actions { display: flex; flex-direction: column; align-items: stretch; gap: 2px; flex: none; }
+.shop-actions .ghost-btn { min-height: 30px; font-size: 13px; }

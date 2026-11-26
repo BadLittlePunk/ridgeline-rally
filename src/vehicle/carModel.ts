@@ -32,6 +32,8 @@ function decalTexture(draw: (g: CanvasRenderingContext2D) => void): THREE.Canvas
 }
 
 export const WHEEL_RADIUS = 0.36;
+/** wheel centre height (body space) with the car standing still on flat ground */
+export const REST_AXLE = -0.125;
 export const WHEEL_POS: [number, number, number][] = [
   [0.78, -0.2, 1.22], [-0.78, -0.2, 1.22], // front left, front right (x+ = left)
   [0.78, -0.2, -1.18], [-0.78, -0.2, -1.18],
@@ -261,7 +263,8 @@ export function buildCar(given: Partial<CarLook> | undefined, opts: { ghost?: bo
     const [x, y, z] = WHEEL_POS[i];
     const scale = (i < 2 ? wl.front : wl.rear) ?? 1;
     wheelLift.push(WHEEL_RADIUS * (scale - 1));
-    pivot.position.set(x + Math.sign(x) * (wl.out ?? 0), y + wheelLift[i], z);
+    // wheel at its resting height (the suspension's static sag), so ghosts, replays and previews sit on the ground
+    pivot.position.set(x + Math.sign(x) * (wl.out ?? 0), REST_AXLE + wheelLift[i], z);
     pivot.visible = !wl.hidden;
     const spin = new THREE.Group();
     spin.scale.set(wl.width ?? 1, scale, scale);

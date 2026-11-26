@@ -20,7 +20,8 @@ import { net, hub, Multiplayer, RoomInfo } from './net';
 import { nameTagTexture } from '../world/textures';
 import { encodeTrack } from '../editor/tracks';
 
-export type Mode = 'daily' | 'past' | 'practice' | 'random' | 'custom' | 'multi' | 'track' | 'drift' | 'weekly' | 'tutorial';
+export type Mode = 'daily' | 'past' | 'practice' | 'random' | 'custom' | 'multi' | 'track' | 'drift' | 'weekly' | 'tutorial' | 'testdrive';
+export const TEST_DRIVE_SECONDS = 60;
 export type State = 'loading' | 'menu' | 'garage' | 'ready' | 'countdown' | 'racing' | 'finished' | 'replay' | 'lobby' | 'editor';
 
 export const EPOCH = Date.UTC(2026, 10, 1); // daily #1 = 2026-11-01
@@ -82,6 +83,7 @@ export interface UIHooks {
   room(r: RoomInfo | null): void;
   mpFinish(name: string, time: number): void;
   hint(text: string | null): void;
+  testDriveOver(): void;
   cash(amount: number, why: string): void;
   driftEvent(e: { kind: 'bank' | 'lost' | 'combo'; value: number }): void;
   chat(name: string, text: string, emote?: boolean): void;
@@ -123,7 +125,12 @@ export class Game {
   drift = new DriftScorer();
   /** money earned from drifts this run (capped) */
   private driftCash = 0;
+  /** a car being tried out from the shop (mode 'testdrive') */
+  testLook: CarLook | null = null;
+  testLeft = 0;
+
   private payDrift(points: number) {
+    if (this.mode === 'testdrive') return;
     const pay = Math.min(500 - this.driftCash, Math.floor(points / 20));
     if (pay <= 0) return;
     this.driftCash += pay;
@@ -222,6 +229,8 @@ export class Game {
     this.world = world; this.view = view;
     this.seed = seed; this.mode = mode; this.label = label;
     this.currentTrack = track ?? null;
+    if (mode !== 'testdrive') this.testLook = null;
+    this.testLeft = TEST_DRIVE_SECONDS;
     if (this.car) this.car.root.visible = true;
     this.scene.add(view.group);
     this.scene.fog = new THREE.Fog(view.pal.fog, view.pal.fogNear, view.pal.fogFar);
@@ -277,7 +286,7 @@ export class Game {
   /** preview: show a look (e.g. in the shop) without wearing it */
   rebuildCar(preview?: CarLook) {
     if (this.car) { this.scene.remove(this.car.root); disposeCar(this.car); }
-    this.car = buildCar(preview ?? store.profile.look);
+    this.car = buildCar(preview ?? ((this.mode === 'testdrive' && this.testLook) || store.profile.look));
     this.scene.add(this.car.root);
     if (!preview) this.mp.send({ t: 'look', look: store.profile.look, name: store.profile.name });
   }
@@ -287,7 +296,7 @@ export class Game {
     const s = store.settings;
     let run: RunData | null = null;
     let label = '';
-    if (this.mode === 'multi' || this.mode === 'drift') return;
+    if (this.mode === 'multi' || this.mode === 'drift' || this.mode === 'testdrive') return;
     if (this.customGhost && this.customGhost.seed === this.seed) {
       run = await net.ghost(this.customGhost.ghostSeed ?? this.recSeed, this.customGhost.id);
       label = run ? run.name : '';
@@ -327,6 +336,9 @@ export class Game {
   spawnAtStart() {
     const p = this.startPose();
     this.phys.reset(p.x, p.y, p.z, p.heading);
+    // let it settle onto its wheels, so it never hovers in the menu, garage or shop
+    for (let i = 0; i < 150; i++) this.phys.step({ ...EMPTY_INPUT, handbrake: true }, PHYS_DT);
+    this.phys.vel.set(0, 0, 0); this.phys.angVel.set(0, 0, 0); this.phys.airTime = 0;
     this.prevPos.copy(this.phys.pos); this.prevQuat.copy(this.phys.quat);
     this.raceTime = 0; this.cpIndex = 0; this.splits = []; this.prevA = -1;
     this.recorder.reset();
@@ -381,6 +393,7 @@ export class Game {
 
   private beginRace() {
     this.setState('racing');
+    if (this.mode === 'testdrive') return;
     if (this.mode === 'track' && this.hubTrackId) hub.played(this.hubTrackId);
     store.profile.stats.races++;
     store.saveProfile();
@@ -404,6 +417,7 @@ export class Game {
   }
 
   private async finish() {
+    if (this.mode === 'testdrive') { this.ui.testDriveOver(); return; } // a try-out: no records, cash or XP
     const time = Math.round(this.raceTime);
     const key = this.recSeed;
     this.audio.finish();
@@ -617,7 +631,13 @@ export class Game {
         this.handleEvents();
       }
       if (this.phys.needsRecover) { this.recover(); this.ui.toast('Back on the road'); }
-      this.checkCoins();
+      if (this.mode !== 'testdrive') this.checkCoins();
+      else if (this.state === 'racing' || this.state === 'ready') {
+        const before = Math.ceil(this.testLeft);
+        this.testLeft -= dt;
+        if (Math.ceil(this.testLeft) !== before) this.ui.hint(this.testLeft > 0 ? `Test drive · ${Math.ceil(this.testLeft)} s left · Esc to stop` : null);
+        if (this.testLeft <= 0) this.ui.testDriveOver();
+      }
       if (this.state === 'racing' && this.mode !== 'multi') {
         const nr = this.world.nearestRoad(this.phys.pos.x, this.phys.pos.z, 10);
         if (nr.found && nr.road > 0 && nr.dist < nr.w) this.usedShortcut = true;

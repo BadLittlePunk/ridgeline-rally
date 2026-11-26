@@ -44,6 +44,7 @@ export class UI {
         $('cashPops').appendChild(d);
         setTimeout(() => d.remove(), 1600);
       },
+      testDriveOver: () => this.endTestDrive(),
       hint: t => { const el = $('hudHint'); el.classList.toggle('hidden', !t); if (t) el.textContent = t; },
       driftEvent: e => {
         if (e.kind === 'bank') this.toast(`+${e.value.toLocaleString()}`, 'Drift banked');
@@ -105,6 +106,7 @@ export class UI {
 
   private togglePause() {
     const g = this.game;
+    if (g.mode === 'testdrive' && !g.paused) { this.endTestDrive(); return; } // Esc simply ends a test drive
     if (!['ready', 'racing', 'lobby', 'countdown'].includes(g.state) && !g.paused) return;
     if (!$('modal').classList.contains('hidden')) { this.closeModal(); return; }
     g.setPaused(!g.paused);
@@ -136,6 +138,7 @@ export class UI {
       case 'open-settings': this.openSettings(); break;
       case 'open-garage': this.shopOpen = false; g.setState('garage'); break;
       case 'open-shop': this.shopOpen = true; g.setState('garage'); break;
+      case 'shop-test': this.startTestDrive(); break;
       case 'close-shop': this.shopOpen = false; g.rebuildCar(); g.setState('menu'); break;
       case 'open-builder': if (g.mode === 'multi') { g.mp.leave(); g.clearRemotes(); } await this.editor.open(); break;
       case 'open-tracks': this.openTracks(); break;
@@ -197,6 +200,7 @@ export class UI {
 
   async quitToMenu() {
     const g = this.game;
+    if (g.mode === 'testdrive') { await this.endTestDrive(); return; }
     if (this.editor?.active) this.editor.close();
     g.setPaused(false);
     $('pause').classList.add('hidden');
@@ -633,6 +637,7 @@ export class UI {
     const owned = ownsCar(car.id), driving = p.look.body === car.id;
     $('shopName').textContent = car.name;
     $('shopDesc').textContent = car.desc + (car.paintable ? ' Takes your paint colour.' : '');
+    $('shopTest').classList.toggle('hidden', owned);
     const buy = $<HTMLButtonElement>('shopBuy');
     buy.disabled = driving || (!owned && !car.supporter && p.cash < car.price);
     buy.textContent = driving ? 'Driving' : owned ? 'Drive it' : car.supporter ? 'How to get it' : p.cash < car.price ? `Need ${money(car.price - p.cash)}` : `Buy ${money(car.price)}`;
@@ -646,6 +651,33 @@ export class UI {
       if (isNew) { g.audio.ensure(); g.audio.finish(); this.toast(`${car.name} is yours!`, 'You are driving it now. Swap cars any time in the Garage.'); }
       this.renderShop();
     };
+  }
+
+  /** Try the selected shop car for a minute on today's map. */
+  private async startTestDrive() {
+    const g = this.game, car = shopCar(this.shopSel);
+    if (!car) return;
+    g.testLook = { ...store.profile.look, body: car.id };
+    this.shopOpen = false;
+    const d = todayKey();
+    await g.load(dailySeed(d), 'testdrive', `Test drive · ${car.name}`, 'ready');
+    this.toast(`Test driving the ${car.name}`, 'One minute, no records or cash. Esc to stop.');
+  }
+
+  /** Back to the shop with the car that was being tried still selected. */
+  private ending = false;
+  async endTestDrive() {
+    if (this.ending) return;
+    this.ending = true;
+    const g = this.game;
+    g.setPaused(false);
+    $('pause').classList.add('hidden');
+    $('results').classList.add('hidden');
+    g.testLook = null;
+    await g.load(dailySeed(todayKey()), 'daily', `#${dailyNumber(todayKey())}`, 'menu');
+    this.shopOpen = true;
+    g.setState('garage');
+    this.ending = false;
   }
 
   // ------------------------------------------------------------------ results
