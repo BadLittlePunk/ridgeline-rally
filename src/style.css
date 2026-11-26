@@ -242,3 +242,13 @@ body.photo-clean #photoBar { opacity: 0.15; } body.photo-clean #photoBar:hover {
   .touch { display: flex; position: absolute; inset: auto 12px 12px; justify-content: space-between; align-items: flex-end; pointer-events: none; } .touch button { pointer-events: auto; width: 76px; height: 76px; margin: 4px; border-radius: 50%; border: 2px solid rgba(243, 247, 244, 0.7); background: rgba(14, 22, 19, 0.5); font: 700 22px var(--cond); touch-action: none; } .touch button.small { width: 60px; height: 60px; font-size: 15px; } .touch button.gas { background: var(--sun); color: #221800; border-color: var(--sun); } .touch button.on { background: var(--snow); color: var(--ink); } .tright { display: flex; align-items: flex-end; flex-wrap: wrap; justify-content: flex-end; max-width: 300px; }
   .hud-bl { bottom: auto; top: 76px; } .hud-br { bottom: 160px; transform: scale(0.7); transform-origin: right bottom; } .start-card .keys { display: none; }
 }
+
+/* supporters */
+.chip.support { color: #ff8fa3; font-weight: 600; } .chip.support:hover { background: var(--s3); }
+body.is-supporter .chip.support { color: var(--sun); } body.is-supporter .chip.support span::after { content: " ✓"; }
+.sup { display: inline-block; width: 13px; height: 13px; margin-left: 6px; vertical-align: -1px; background: var(--sun); clip-path: polygon(50% 0, 61% 35%, 98% 35%, 68% 57%, 79% 91%, 50% 70%, 21% 91%, 32% 57%, 2% 35%, 39% 35%); }
+.support-hero { display: flex; flex-direction: column; gap: 6px; padding: 14px 16px; background: #2a2c1c; border-radius: var(--r); line-height: 1.4; } .support-hero b { font: italic 700 26px/1.05 var(--cond); }
+.perks { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; } .perks li { padding: 9px 12px; background: var(--s2); border-radius: var(--r-s); line-height: 1.35; } .perks li b { display: block; }
+a.btn { text-decoration: none; }
+.sitem.supp small { color: var(--sun); } .sitem.supp { border-style: dashed; } .sitem.supp.have { border-style: solid; }
+@media (max-width: 700px) { .chip.support span { display: none; } }

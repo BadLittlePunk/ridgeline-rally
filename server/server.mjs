@@ -6,6 +6,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
+import { checkCode } from './supporters.mjs';
+
+// Supporter settings (set on Render): where the support button goes, and the secret behind the codes.
+const SUPPORT_URL = /^https:\/\//.test(process.env.SUPPORT_URL || '') ? process.env.SUPPORT_URL : '';
+const SUPPORTER_SECRET = (process.env.SUPPORTER_SECRET || '').length >= 16 ? process.env.SUPPORTER_SECRET : '';
+const DEVICES_PER_CODE = 3;
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // hosting platforms provide PORT; in dev we ignore it so we never collide with Vite
@@ -16,7 +22,8 @@ const DATA_DIR = path.join(__dirname, 'data');
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 
 // ------------------------------------------------------------------ persistence
-let db = { runs: {}, scores: {}, tracks: {} }; // runs[seed][id], scores[seed][id], tracks[trackId]
+let db = { runs: {}, scores: {}, tracks: {}, supporters: {}, codes: {} }; // supporters[playerId], codes[code] = [playerIds]
+ // runs[seed][id], scores[seed][id], tracks[trackId]
 const pending = new Set(); // "seed\u0000id" keys waiting to be written
 const markDirty = (seed, id) => pending.add(seed + '\u0000' + id);
 const pendingKV = new Set(); // 'scores:<seed>' / 'track:<id>'
@@ -33,13 +40,14 @@ async function initStorage() {
     await pool.query('CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v JSONB NOT NULL)');
     const kv = await pool.query('SELECT k, v FROM kv');
     for (const r of kv.rows) {
-      if (r.k.startsWith('scores:')) db.scores[r.k.slice(7)] = r.v;
+      if (r.k === 'meta:supporters') { db.supporters = r.v.supporters || {}; db.codes = r.v.codes || {}; }
+      else if (r.k.startsWith('scores:')) db.scores[r.k.slice(7)] = r.v;
       else if (r.k.startsWith('track:')) db.tracks[r.k.slice(6)] = r.v;
     }
     console.log(`Storage: Postgres (${rows.length} runs loaded)`);
   } else {
     fs.mkdirSync(DATA_DIR, { recursive: true });
-    try { db = { runs: {}, scores: {}, tracks: {}, ...JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) }; } catch { /* fresh */ }
+    try { db = { runs: {}, scores: {}, tracks: {}, supporters: {}, codes: {}, ...JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) }; } catch { /* fresh */ }
     console.log('Storage: local JSON file (records reset if the host wipes its disk; set DATABASE_URL for Postgres)');
   }
 }
@@ -52,7 +60,7 @@ async function flush() {
   pendingKV.clear();
   if (pool) {
     for (const k of kvKeys) {
-      const v = k.startsWith('scores:') ? db.scores[k.slice(7)] : db.tracks[k.slice(6)];
+      const v = k === 'meta:supporters' ? { supporters: db.supporters, codes: db.codes } : k.startsWith('scores:') ? db.scores[k.slice(7)] : db.tracks[k.slice(6)];
       if (!v) continue;
       try { await pool.query('INSERT INTO kv (k, v) VALUES ($1, $2) ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v', [k, v]); }
       catch (e) { console.error('db write failed', e.message); pendingKV.add(k); }
@@ -89,6 +97,9 @@ function send(res, code, obj) {
   res.end(JSON.stringify(obj));
 }
 
+const redeemFails = new Map(); // player -> failed code attempts (cleared hourly)
+setInterval(() => redeemFails.clear(), 3600 * 1000).unref();
+
 function readBody(req, res, fn) {
   let body = '';
   req.on('data', c => { body += c; if (body.length > 1e5) req.destroy(); });
@@ -104,8 +115,28 @@ const server = http.createServer((req, res) => {
   const parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
   if (parts[0] === 'api') {
     if (parts[1] === 'health') return send(res, 200, { ok: true, rooms: rooms.size });
+    if (parts[1] === 'config') return send(res, 200, { supportUrl: SUPPORT_URL, redeem: !!SUPPORTER_SECRET });
+    if (parts[1] === 'supporter' && parts[2]) return send(res, 200, { supporter: !!db.supporters[clean(parts[2], 64)] });
+    if (parts[1] === 'redeem' && req.method === 'POST') {
+      return readBody(req, res, b => {
+        if (!SUPPORTER_SECRET) return send(res, 503, { error: 'Supporter codes are not set up on this server yet.' });
+        const id = clean(b.id, 64), code = checkCode(SUPPORTER_SECRET, b.code);
+        if (!id) return send(res, 400, { error: 'Missing player.' });
+        if ((redeemFails.get(id) || 0) >= 20) return send(res, 429, { error: 'Too many tries. Try again in an hour.' });
+        if (!code) { redeemFails.set(id, (redeemFails.get(id) || 0) + 1); return send(res, 400, { error: "That code isn't valid. Check for typos." }); }
+        const used = db.codes[code] || [];
+        if (!used.includes(id)) {
+          if (used.length >= DEVICES_PER_CODE) return send(res, 409, { error: `This code has already been used on ${DEVICES_PER_CODE} devices.` });
+          used.push(id);
+        }
+        db.codes[code] = used;
+        db.supporters[id] = { name: clean(b.name), date: db.supporters[id]?.date || new Date().toISOString() };
+        markKV('meta:supporters');
+        send(res, 200, { supporter: true });
+      });
+    }
     if (parts[1] === 'leaderboard' && parts[2]) {
-      const list = board(clean(parts[2], 64)).slice(0, 100).map((r, i) => ({ id: r.id, name: r.name, club: r.club || '', time: r.time, date: r.date, rank: i + 1, hasGhost: !!r.frames }));
+      const list = board(clean(parts[2], 64)).slice(0, 100).map((r, i) => ({ id: r.id, name: r.name, club: r.club || '', time: r.time, date: r.date, rank: i + 1, hasGhost: !!r.frames, supporter: !!db.supporters[r.id] }));
       return send(res, 200, list);
     }
     if (parts[1] === 'ghost' && parts[2] && parts[3]) {
@@ -144,7 +175,7 @@ const server = http.createServer((req, res) => {
     }
     // drift scores (higher is better)
     if (parts[1] === 'scores' && parts[2]) {
-      const list = Object.values(db.scores[clean(parts[2], 64)] || {}).sort((a, b) => b.score - a.score).slice(0, 100).map((r, i) => ({ ...r, rank: i + 1 }));
+      const list = Object.values(db.scores[clean(parts[2], 64)] || {}).sort((a, b) => b.score - a.score).slice(0, 100).map((r, i) => ({ ...r, rank: i + 1, supporter: !!db.supporters[r.id] }));
       return send(res, 200, list);
     }
     if (parts[1] === 'score' && req.method === 'POST') {
@@ -228,7 +259,7 @@ function code() {
 }
 function roomInfo(r) {
   return { code: r.code, seed: r.seed, host: r.host, isPublic: r.isPublic, state: r.state, startAt: r.startAt,
-    players: [...r.clients].map(c => ({ id: c.id, name: c.name, look: c.look, finished: c.finished ?? null, progress: c.progress ?? 0 })) };
+    players: [...r.clients].map(c => ({ id: c.id, name: c.name, look: c.look, finished: c.finished ?? null, progress: c.progress ?? 0, supporter: !!db.supporters[c.id] })) };
 }
 function broadcast(r, msg, except) {
   const s = JSON.stringify(msg);

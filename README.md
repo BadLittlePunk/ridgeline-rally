@@ -98,3 +98,22 @@ Free services sleep after a quiet spell, so the first visit afterwards takes abo
 - **Tutorial**: Driving School teaches drifting, boosting, jumping and recovery.
 - **Car Shop**: earn cash from drifts, finished runs, medals and coins; buy 16 cosmetic cars (tank, rally car, monster truck, saucer...). Same hitbox and physics for all.
 - **Music**: procedural background music. Volume is in Settings.
+
+## Supporters (optional)
+
+Players can support the game on Ko-fi (or any similar page) and redeem a code for thank-you perks: three exclusive cars, the Stardust trail and a star next to their name. Every perk is looks only.
+
+**Set up once on Render** (service → Environment):
+
+| Key | Value |
+| --- | --- |
+| `SUPPORT_URL` | Your support page, e.g. `https://ko-fi.com/yourname` (must start with `https://`) |
+| `SUPPORTER_SECRET` | A long random password, at least 16 characters. Keep it private. It's what makes codes impossible to fake. |
+
+**Make codes** on your own computer, using the *same* secret:
+
+```
+$env:SUPPORTER_SECRET="the-same-secret-as-on-render"; node server/supporters.mjs 10
+```
+
+That prints 10 codes like `RR-7KQM-X3PD-9TWA`. Give one to each supporter, for example in Ko-fi's thank-you message or a direct message. Each code works on up to 3 of that person's devices. Supporter status is saved on the server, so connect the Neon database (`DATABASE_URL`) to keep it across deploys.

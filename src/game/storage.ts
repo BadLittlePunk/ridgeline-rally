@@ -35,6 +35,7 @@ export interface Profile {
   weeklies: string[];
   cash: number;
   owned: ShopBody[];                  // cars bought in the shop
+  supporter: boolean;                 // redeemed a supporter code (confirmed by the server)
 }
 
 export interface Record_ { best: number; splits: number[]; date: string; }
@@ -55,7 +56,7 @@ export const store = {
     id: crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2),
     name: randomName(), look: { ...DEFAULT_LOOK }, achievements: {},
     stats: { races: 0, finishes: 0, dailies: [], driftDistance: 0, maxAir: 0, boosts: 0, biomes: [], shortcuts: 0, crashes: 0, multiFinishes: 0, ghostsBeaten: 0 },
-    friends: [], xp: 0, carClass: 'rally', club: '', medals: {}, coins: {}, tutorialDone: false, bestDrift: 0, weeklies: [], cash: 0, owned: [],
+    friends: [], xp: 0, carClass: 'rally', club: '', medals: {}, coins: {}, tutorialDone: false, bestDrift: 0, weeklies: [], cash: 0, owned: [], supporter: false,
   }),
   saveSettings() { save('settings', this.settings); },
   saveProfile() { save('profile', this.profile); },
@@ -78,9 +79,10 @@ store.profile.stats = { ...{ races: 0, finishes: 0, dailies: [], driftDistance: 
 store.profile.friends ??= [];
 store.profile.xp ??= 0; store.profile.carClass ??= 'rally'; store.profile.club ??= ''; store.profile.medals ??= {};
 store.profile.coins ??= {}; store.profile.tutorialDone ??= false; store.profile.bestDrift ??= 0; store.profile.weeklies ??= [];
-store.profile.cash ??= 0; store.profile.owned ??= [];
+store.profile.cash ??= 0; store.profile.owned ??= []; store.profile.supporter ??= false;
 store.profile.look = { ...DEFAULT_LOOK, ...store.profile.look };
-if (shopCar(store.profile.look.body) && !store.profile.owned.includes(store.profile.look.body as ShopBody)) store.profile.look.body = 'hatch';
+if (shopCar(store.profile.look.body) && !ownsCar(store.profile.look.body as ShopBody)) store.profile.look.body = 'hatch';
+if (store.profile.look.trail === 'stardust' && !store.profile.supporter) store.profile.look.trail = 'none';
 store.saveProfile();
 
 // ------------------------------------------------------------------ achievements
@@ -127,7 +129,13 @@ export const WHEELS: Item<WheelStyle>[] = [
   { id: 'classic', name: 'Classic Hubcap' }, { id: 'steelie', name: 'Steelies' },
   { id: 'sport', name: 'Sport Spokes', req: 'shortcut' }, { id: 'offroad', name: 'Trail Grippers', req: 'biomes_4' },
 ];
+/** Bought, or a supporter thank-you car while supporting. */
+export function ownsCar(id: ShopBody): boolean {
+  return store.profile.owned.includes(id) || (!!shopCar(id)?.supporter && store.profile.supporter);
+}
+
 export const TRAILS: Item<CarLook['trail']>[] = [
+  { id: 'stardust', name: 'Stardust', req: 'supporter' },
   { id: 'none', name: 'None' }, { id: 'smoke', name: 'Smoke Puff', req: 'drift_500' },
   { id: 'sparkle', name: 'Sparkles', req: 'boost_20' }, { id: 'rainbow', name: 'Rainbow', req: 'ghost' }, { id: 'fire', name: 'Flames', req: 'daily_7' },
 ];
@@ -147,8 +155,8 @@ export const STICKERS: Item<Sticker>[] = [
 export const CLASS_REQ: Record<CarClass, string | undefined> = { rally: undefined, muscle: 'lvl:3', buggy: 'lvl:5' };
 
 /** req is an achievement id or 'lvl:N' */
-export const isUnlocked = (req?: string) => !req || (req.startsWith('lvl:') ? levelOf(store.profile.xp) >= +req.slice(4) : !!store.profile.achievements[req]);
-export const reqLabel = (req: string | undefined, achName: (id: string) => string) => !req ? '' : req.startsWith('lvl:') ? `Reach level ${req.slice(4)}` : achName(req);
+export const isUnlocked = (req?: string) => !req || (req === 'supporter' ? store.profile.supporter : req.startsWith('lvl:') ? levelOf(store.profile.xp) >= +req.slice(4) : !!store.profile.achievements[req]);
+export const reqLabel = (req: string | undefined, achName: (id: string) => string) => !req ? '' : req === 'supporter' ? 'Supporter thank-you' : req.startsWith('lvl:') ? `Reach level ${req.slice(4)}` : achName(req);
 
 /** Add in-game money. */
 export function addCash(n: number) {
@@ -159,7 +167,7 @@ export function addCash(n: number) {
 /** Buy a shop car if affordable and not already owned. */
 export function buyCar(id: ShopBody): boolean {
   const car = shopCar(id), p = store.profile;
-  if (!car || p.owned.includes(id) || p.cash < car.price) return false;
+  if (!car || car.supporter || p.owned.includes(id) || p.cash < car.price) return false;
   p.cash -= car.price;
   p.owned.push(id);
   store.saveProfile();

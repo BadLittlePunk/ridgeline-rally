@@ -4,10 +4,11 @@ import { store, ACHIEVEMENTS, BODIES, WHEELS, TRAILS, ACCESSORIES, PAINTS, isUnl
 import { net, hub, RoomInfo, BoardEntry, HubTrack } from '../game/net';
 import type { FinishInfo } from '../game/game';
 import { levelOf, xpForLevel, weeklySeed, weekKey, TUTORIAL_TRACK } from '../game/features';
-import { STRIPES, STICKERS, CLASS_REQ, reqLabel, buyCar } from '../game/storage';
+import { STRIPES, STICKERS, CLASS_REQ, reqLabel, buyCar, ownsCar } from '../game/storage';
 import { SHOP_CARS, ShopBody, shopCar } from '../vehicle/shopCars';
 
 const medalDot = (m: number) => m ? `<i class="medal m${m}" title="${['', 'Bronze', 'Silver', 'Gold', 'Author'][m]}"></i>` : '';
+const star = '<i class="sup" title="Supporter" aria-label="Supporter"></i>';
 const money = (n: number) => '$' + Math.round(n).toLocaleString();
 import { CAR_CLASSES, CarClass } from '../vehicle/physics';
 import type { PhotoMode } from '../game/photo';
@@ -139,6 +140,7 @@ export class UI {
       case 'open-builder': if (g.mode === 'multi') { g.mp.leave(); g.clearRemotes(); } await this.editor.open(); break;
       case 'open-tracks': this.openTracks(); break;
       case 'open-hub': this.openHub(); break;
+      case 'open-support': this.openSupport(); break;
       case 'play-weekly': await g.load(weeklySeed(), 'weekly', `Weekly ${weekKey().slice(5)}`, 'ready'); break;
       case 'play-drift': { const d = todayKey(); await g.load(dailySeed(d), 'drift', `Drift #${dailyNumber(d)}`, 'ready'); this.toast('Drift mode', 'Score points by drifting — chain drifts for a multiplier, crashing loses the chain'); break; }
       case 'play-tutorial': await g.load('tutorial', 'tutorial', 'Driving School', 'ready', TUTORIAL_TRACK); break;
@@ -228,6 +230,10 @@ export class UI {
     const online = await net.ping();
     $('netStatus').classList.toggle('on', online);
     $('netStatus').textContent = online ? 'Online' : 'Offline, times saved on this device';
+    if (online && !store.profile.supporter) {
+      try { const r = await fetch(`/api/supporter/${encodeURIComponent(store.profile.id)}`); if (r.ok && (await r.json()).supporter) { store.profile.supporter = true; store.saveProfile(); } } catch { /* offline */ }
+    }
+    document.body.classList.toggle('is-supporter', store.profile.supporter);
     const b = await net.leaderboard(seed);
     $('dailyWR').textContent = b.entries[0] ? `${fmtTime(b.entries[0].time)}` : '—';
     this.updateCountdown();
@@ -315,10 +321,10 @@ export class UI {
     const cls = seed.match(/:(muscle|buggy)$/)?.[1];
     const title = (isDrift ? 'Drift scores' : 'Leaderboard') + ' · ' + (isDaily ? `#${dailyNumber(base.slice(6))}` : base.startsWith('weekly-') ? 'Weekly ' + base.slice(12) : g.label || base) + (cls ? ` · ${CAR_CLASSES[cls as CarClass].name}` : '');
     this.openModal(title, `<div class="tabs" id="boardTabs"><button class="on" data-bt="all">Global</button><button data-bt="friends">Friends</button><button data-bt="clubs">Clubs</button></div><div id="boardList"><div class="note">Loading…</div></div>`);
-    type Row = { id: string; name: string; club?: string; value: number; rank: number; hasGhost?: boolean };
+    type Row = { id: string; name: string; club?: string; value: number; rank: number; hasGhost?: boolean; supporter?: boolean };
     let rows: Row[] = [], online = false;
-    if (isDrift) { const r = await hub.scores(seed); online = r.online; rows = r.entries.map((e, i) => ({ id: e.id, name: e.name, club: e.club, value: e.score, rank: e.rank ?? i + 1, hasGhost: false })); }
-    else { const r = await net.leaderboard(seed); online = r.online; rows = r.entries.map((e: BoardEntry, i) => ({ id: e.id, name: e.name, club: e.club, value: e.time, rank: e.rank ?? i + 1, hasGhost: e.hasGhost })); }
+    if (isDrift) { const r = await hub.scores(seed); online = r.online; rows = r.entries.map((e, i) => ({ id: e.id, name: e.name, club: e.club, supporter: e.supporter, value: e.score, rank: e.rank ?? i + 1, hasGhost: false })); }
+    else { const r = await net.leaderboard(seed); online = r.online; rows = r.entries.map((e: BoardEntry, i) => ({ id: e.id, name: e.name, club: e.club, supporter: e.supporter, value: e.time, rank: e.rank ?? i + 1, hasGhost: e.hasGhost })); }
     const fmt = (v: number) => isDrift ? v.toLocaleString() + ' pts' : fmtTime(v);
     const render = (filter: string) => {
       const friends = new Set(store.profile.friends.map(f => f.id));
@@ -334,7 +340,7 @@ export class UI {
         const list = filter === 'friends' ? rows.filter(e => friends.has(e.id) || e.id === me) : rows;
         html = list.map(e => `
           <div class="row ${e.id === me ? 'me' : ''}">
-            <span class="rank">${e.rank}</span><span class="nm">${e.club ? `<small class="muted">[${esc(e.club)}]</small> ` : ''}${esc(e.name)}</span><span class="tm">${fmt(e.value)}</span>
+            <span class="rank">${e.rank}</span><span class="nm">${e.club ? `<small class="muted">[${esc(e.club)}]</small> ` : ''}${esc(e.name)}${e.supporter ? star : ''}</span><span class="tm">${fmt(e.value)}</span>
             ${!isDrift && e.hasGhost !== false ? `<button class="btn small" data-ghost="${esc(e.id)}">Race ghost</button>` : ''}
             ${e.id !== me ? `<button class="btn small" data-friend="${esc(e.id)}" data-name="${esc(e.name)}">${friends.has(e.id) ? '★' : '☆'}</button>` : ''}
           </div>`).join('') || `<div class="note">No ${isDrift ? 'scores' : 'times'} yet. Be the first!</div>`;
@@ -393,6 +399,42 @@ export class UI {
     };
     $('hubTabs').querySelectorAll<HTMLElement>('[data-ht]').forEach(b => b.onclick = () => { $('hubTabs').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); load(b.dataset.ht as 'top' | 'new'); });
     await load('top');
+  }
+
+  // ------------------------------------------------------------------ supporting the game
+  async openSupport() {
+    const p = store.profile;
+    this.openModal('Support the game', '<div class="note">Loading…</div>');
+    let cfg = { supportUrl: '', redeem: false };
+    try { const r = await fetch('/api/config'); if (r.ok) cfg = await r.json(); } catch { /* offline */ }
+    const perks = SHOP_CARS.filter(c => c.supporter).map(c => `<li><b>${c.name}</b> <span class="muted">${c.desc}</span></li>`).join('')
+      + '<li><b>Stardust trail</b> <span class="muted">A golden sparkle behind your car.</span></li><li><b>Supporter star</b> <span class="muted">Next to your name on every leaderboard and in race rooms.</span></li>';
+    $('modalBody').innerHTML = `
+      <div class="support-hero">${p.supporter ? '<b>Thank you for supporting Ridgeline Rally!</b><span>Your perks are unlocked on this device.</span>' : '<b>Ridgeline Rally is free, with no ads.</b><span>If you enjoy it, chipping in keeps the servers running and new maps coming. Supporters get a thank-you:</span>'}</div>
+      <ul class="perks">${perks}</ul>
+      <div class="note left">All perks are looks only. They never make you faster.</div>
+      ${p.supporter ? '<button class="btn primary" id="supTry">Try your supporter cars</button>' : cfg.supportUrl ? `<a class="btn primary big" href="${encodeURI(cfg.supportUrl)}" target="_blank" rel="noopener noreferrer">Support on Ko-fi</a><div class="note left">After supporting you'll get a code. Enter it below.</div>` : '<div class="note left">The support link isn\'t set up yet. Check back soon!</div>'}
+      ${!p.supporter && cfg.redeem ? '<div class="field">Have a supporter code?<div class="ed-row"><input type="text" id="supCode" maxlength="20" placeholder="RR-XXXX-XXXX-XXXX" autocomplete="off" spellcheck="false" /><button class="btn" id="supRedeem">Redeem</button></div></div><div id="supMsg" class="note left" role="status"></div>' : ''}`;
+    const tryBtn = document.getElementById('supTry');
+    if (tryBtn) tryBtn.onclick = () => { this.closeModal(); this.shopSel = SHOP_CARS.find(c => c.supporter)!.id; this.shopOpen = true; this.game.setState('garage'); };
+    const btn = document.getElementById('supRedeem') as HTMLButtonElement | null;
+    if (!btn) return;
+    const go = async () => {
+      const code = $<HTMLInputElement>('supCode').value.trim(), msg = $('supMsg');
+      if (!code) return;
+      btn.disabled = true; msg.textContent = 'Checking…'; msg.className = 'note left';
+      try {
+        const r = await fetch('/api/redeem', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code, id: p.id, name: p.name }) });
+        const out = await r.json().catch(() => ({}));
+        if (r.ok && out.supporter) {
+          p.supporter = true; store.saveProfile(); document.body.classList.add('is-supporter');
+          this.toast('Supporter perks unlocked', 'Thank you! Find your cars in the shop.');
+          this.openSupport();
+        } else { msg.textContent = out.error || 'That code could not be redeemed.'; msg.className = 'err'; btn.disabled = false; }
+      } catch { msg.textContent = 'Could not reach the server. Try again in a moment.'; msg.className = 'err'; btn.disabled = false; }
+    };
+    btn.onclick = go;
+    $<HTMLInputElement>('supCode').onkeydown = e => { if (e.key === 'Enter') go(); };
   }
 
   private addChat(name: string, text: string, emote: boolean) {
@@ -512,7 +554,7 @@ export class UI {
     $('lobbyType').textContent = r.isPublic ? 'public' : 'private';
     const me = store.profile.id;
     const sorted = [...r.players].sort((a, b) => (a.finished ?? 1e12) - (b.finished ?? 1e12));
-    $('lobbyPlayers').innerHTML = sorted.map(p => `<div class="row ${p.id === me ? 'me' : ''}"><span class="nm">${p.id === r.host ? '<small class="muted">host </small>' : ''}${esc(p.name)}</span><span class="tm">${p.finished ? fmtTime(p.finished) : ''}</span></div>`).join('');
+    $('lobbyPlayers').innerHTML = sorted.map(p => `<div class="row ${p.id === me ? 'me' : ''}"><span class="nm">${p.id === r.host ? '<small class="muted">host </small>' : ''}${esc(p.name)}${p.supporter ? star : ''}</span><span class="tm">${p.finished ? fmtTime(p.finished) : ''}</span></div>`).join('');
     const isHost = r.host === me;
     const btn = $<HTMLButtonElement>('mpStartBtn');
     btn.disabled = !isHost || r.state === 'countdown' || r.state === 'racing';
@@ -553,7 +595,7 @@ export class UI {
         + `<div class="label" style="grid-column:span 2">Stripe colour</div>` + PAINTS.map(c => `<div class="gitem ${c === look.color2 ? 'on' : ''}" data-k="color2" data-v="${c}" data-ok="true"><div class="swatch" style="height:26px;background:#${c.toString(16).padStart(6, '0')}"></div></div>`).join('')
         + `<div class="label" style="grid-column:span 2">Sticker</div>` + items(STICKERS, look.sticker ?? 'none', 'sticker')
         + `<div class="field" style="grid-column:span 2">Door number (blank for none)<input type="text" id="gNumber" maxlength="2" value="${(look.number ?? -1) >= 0 ? look.number : ''}" /></div>`; break;
-      case 'body': body.innerHTML = items([...BODIES, ...SHOP_CARS.filter(c => p.owned.includes(c.id)).map(c => ({ id: c.id, name: c.name }))], look.body, 'body'); break;
+      case 'body': body.innerHTML = items([...BODIES, ...SHOP_CARS.filter(c => ownsCar(c.id)).map(c => ({ id: c.id, name: c.name }))], look.body, 'body'); break;
       case 'wheels': body.innerHTML = items(WHEELS, look.wheels, 'wheels'); break;
       case 'trail': body.innerHTML = items(TRAILS, look.trail, 'trail'); break;
       case 'accessory': body.innerHTML = items(ACCESSORIES, look.accessory, 'accessory'); break;
@@ -582,19 +624,21 @@ export class UI {
     $('shopCash').textContent = money(p.cash);
     const list = $('shopList'), top = list.scrollTop;
     list.innerHTML = SHOP_CARS.map(c => {
-      const have = p.owned.includes(c.id);
-      return `<button class="sitem ${c.id === this.shopSel ? 'on' : ''} ${have ? 'have' : p.cash < c.price ? 'poor' : ''}" data-car="${c.id}">${c.name}<small>${have ? (p.look.body === c.id ? '✓ Driving' : 'Owned') : money(c.price)}</small></button>`;
+      const have = ownsCar(c.id);
+      const tag = have ? (p.look.body === c.id ? 'Driving' : 'Owned') : c.supporter ? 'Supporter thank-you' : money(c.price);
+      return `<button class="sitem ${c.id === this.shopSel ? 'on' : ''} ${c.supporter ? 'supp' : ''} ${have ? 'have' : c.supporter || p.cash < c.price ? 'poor' : ''}" data-car="${c.id}">${c.name}<small>${tag}</small></button>`;
     }).join('');
     list.scrollTop = top;
     list.querySelectorAll<HTMLElement>('[data-car]').forEach(b => b.onclick = () => { this.shopSel = b.dataset.car as ShopBody; this.renderShop(); });
-    const owned = p.owned.includes(car.id), driving = p.look.body === car.id;
+    const owned = ownsCar(car.id), driving = p.look.body === car.id;
     $('shopName').textContent = car.name;
     $('shopDesc').textContent = car.desc + (car.paintable ? ' Takes your paint colour.' : '');
     const buy = $<HTMLButtonElement>('shopBuy');
-    buy.disabled = driving || (!owned && p.cash < car.price);
-    buy.textContent = driving ? 'Driving' : owned ? 'Drive it' : p.cash < car.price ? `Need ${money(car.price - p.cash)}` : `Buy ${money(car.price)}`;
+    buy.disabled = driving || (!owned && !car.supporter && p.cash < car.price);
+    buy.textContent = driving ? 'Driving' : owned ? 'Drive it' : car.supporter ? 'How to get it' : p.cash < car.price ? `Need ${money(car.price - p.cash)}` : `Buy ${money(car.price)}`;
     buy.onclick = () => {
-      const isNew = !p.owned.includes(car.id);
+      if (!owned && car.supporter) { this.openSupport(); return; }
+      const isNew = !ownsCar(car.id);
       if (isNew && !buyCar(car.id)) return;
       p.look.body = car.id;
       store.saveProfile();

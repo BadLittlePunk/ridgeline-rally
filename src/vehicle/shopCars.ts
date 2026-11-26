@@ -6,7 +6,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 
 export type ShopBody = 'rally' | 'taxi' | 'icecream' | 'police' | 'hotrod' | 'tractor' | 'bus' | 'monster' | 'firetruck'
-  | 'formula' | 'duck' | 'tank' | 'rocket' | 'shark' | 'ufo' | 'pirate';
+  | 'formula' | 'duck' | 'tank' | 'rocket' | 'shark' | 'ufo' | 'pirate' | 'aurora' | 'goldrally' | 'woodie';
 
 /** Tools handed to each builder. Front is +z, left is +x, up is +y; the ground sits at y = -0.485. */
 export interface Kit {
@@ -21,7 +21,7 @@ export interface MatOpts { metal?: number; rough?: number; glow?: number; coat?:
 
 export type RimStyle = 'five' | 'multi' | 'steel' | 'lug' | 'slick' | 'deep';
 export interface WheelLook { hidden?: boolean; front?: number; rear?: number; width?: number; out?: number; rim?: RimStyle; rimColor?: number; whitewall?: boolean }
-export interface ShopCar { id: ShopBody; name: string; price: number; desc: string; paintable: boolean; wheels?: WheelLook; build: (k: Kit) => void }
+export interface ShopCar { id: ShopBody; name: string; price: number; desc: string; paintable: boolean; wheels?: WheelLook; build: (k: Kit) => void; /** thank-you car for supporters (not for sale) */ supporter?: boolean }
 
 const GROUND = -0.485, AXLE = -0.125, FRONT = 1.22, REAR = -1.18;
 
@@ -414,6 +414,59 @@ export const SHOP_CARS: ShopCar[] = [
       const sails: THREE.Mesh[] = []; for (const [w, h, y] of [[1.8, 0.74, 1.64], [1.5, 0.62, 2.4]]) { const g = new THREE.PlaneGeometry(w, h, 14, 8), p = g.getAttribute('position'); for (let i = 0; i < p.count; i++) { const u = p.getX(i) / w, v = p.getY(i) / h; p.setZ(i, Math.cos(u * Math.PI) * Math.cos(v * Math.PI) * 0.34); } g.computeVertexNormals(); const front = t.put(new THREE.Mesh(g, k.paint), 0, y, 0.36); const back = t.put(new THREE.Mesh(g, k.paint), 0, y, 0.36); back.scale.x = -1; const g2 = g.clone(); const ix = g2.getIndex()!; const a = ix.array as Uint16Array; for (let i = 0; i < a.length; i += 3) { const q = a[i]; a[i] = a[i + 1]; a[i + 1] = q; } g2.computeVertexNormals(); back.geometry = g2; back.scale.x = 1; sails.push(live(front), live(back)); }
       t.ball(0.17, bone, 0, 1.72, 0.72, 1, 1, 0.25); t.box(0.18, 0.1, 0.05, bone, 0, 1.55, 0.71); t.both(d => { t.ball(0.045, iron, d * 0.065, 1.72, 0.765, 1, 1, 0.4); const b = t.cyl(0.022, 0.022, 0.5, bone, 0, 1.45, 0.68, 0, 0, 8); b.rotation.z = d * 1.1; });
       const flag = live(t.box(0.02, 0.3, 0.5, iron, 0, 3.3, 0.0)); arches(k, dark, 0.8); k.anim(q => { for (const m of sails) m.scale.z = 1 + Math.sin(q * 1.8) * 0.14; flag.rotation.y = Math.sin(q * 5) * 0.4; });
+    },
+  },
+  // ------------------------------------------------------------------ supporter thank-you cars
+  {
+    id: 'aurora', name: 'Aurora GT', price: 0, supporter: true, paintable: true, desc: 'Low mid-engine coupe with an underglow that shifts colour.', wheels: { out: 0.06, width: 1.25, rim: 'multi', rimColor: 0x1c1e22 },
+    build: k => {
+      const t = tools(k), s = stock(k), carbon = k.mat(0x15171a, { metal: 0.4, rough: 0.3, coat: 0.7 });
+      t.loft([{ z: -2.15, w: 0.8, lo: -0.06, hi: 0.42, n: 5 }, { z: -2.0, w: 0.9, lo: -0.24, hi: 0.5, n: 5 }, { z: -1.1, w: 0.94, lo: -0.28, hi: 0.52, n: 4.6, top: 0.9 }, { z: 0.2, w: 0.92, lo: -0.28, hi: 0.4, n: 4.4, top: 0.9 }, { z: 1.2, w: 0.9, lo: -0.27, hi: 0.26, n: 4, top: 0.92 }, { z: 1.95, w: 0.82, lo: -0.24, hi: 0.08, n: 3.6 }, { z: 2.2, w: 0.68, lo: -0.2, hi: -0.04, n: 3 }], k.paint, 48);
+      t.loft([{ z: -1.25, w: 0.5, lo: 0.36, hi: 0.5, n: 4 }, { z: -0.9, w: 0.64, lo: 0.36, hi: 0.86, n: 4.4, top: 0.72 }, { z: -0.3, w: 0.68, lo: 0.32, hi: 0.92, n: 4.4, top: 0.72 }, { z: 0.35, w: 0.66, lo: 0.3, hi: 0.78, n: 4.2, top: 0.75 }, { z: 0.95, w: 0.6, lo: 0.24, hi: 0.36, n: 3.8 }], s.glass, 40);
+      t.loft([{ z: -0.95, w: 0.44, lo: 0.82, hi: 0.86, n: 3 }, { z: -0.4, w: 0.47, lo: 0.88, hi: 0.94, n: 3.2 }, { z: 0.15, w: 0.44, lo: 0.82, hi: 0.86, n: 3 }], k.paint, 28);
+      t.both(d => {
+        const intake = t.loft([{ z: -1.3, w: 0.04, lo: 0.0, hi: 0.3 }, { z: -0.9, w: 0.1, lo: -0.02, hi: 0.32 }, { z: -0.55, w: 0.04, lo: 0.04, hi: 0.26 }], carbon, 18); intake.position.x = d * 0.89;
+        t.box(0.34, 0.06, 0.12, s.lens, d * 0.52, 0.12, 2.02, 0, d * 0.35); t.box(0.7, 0.05, 0.06, k.brake, d * 0.36, 0.38, -2.12); t.box(0.14, 0.08, 0.1, k.paint, d * 0.86, 0.48, 0.42);
+        t.cyl(0.06, 0.06, 0.12, s.chrome, d * 0.24, -0.14, -2.12, Math.PI / 2);
+      });
+      t.box(1.6, 0.04, 0.32, carbon, 0, 0.58, -1.95, 0.08); t.both(d => t.box(0.04, 0.18, 0.2, carbon, d * 0.6, 0.5, -1.9));
+      t.box(1.5, 0.04, 0.3, carbon, 0, -0.27, 2.06); t.box(1.3, 0.08, 0.3, carbon, 0, -0.27, -2.02, -0.3); plate(k, -2.16, 0.14);
+      const glow = k.mat(0x37e2ff, { glow: 2.2 });
+      t.box(1.5, 0.02, 3.4, glow, 0, -0.31, 0).castShadow = false;
+      arches(k, k.paint, 0.93);
+      const c = new THREE.Color();
+      k.anim(q => { c.setHSL((q * 0.07) % 1, 0.9, 0.55); glow.color.copy(c); glow.emissive.copy(c); });
+    },
+  },
+  {
+    id: 'goldrally', name: 'Golden Stage', price: 0, supporter: true, paintable: false, desc: 'The stage rally car in polished gold, with gold rims.', wheels: { out: 0.13, width: 1.15, rim: 'five', rimColor: 0xe8c45a },
+    build: k => {
+      const gold = k.mat(0xe2b54b, { metal: 1, rough: 0.22 });
+      const rally = SHOP_CARS.find(c => c.id === 'rally')!;
+      rally.build({ ...k, paint: gold });
+    },
+  },
+  {
+    id: 'woodie', name: 'Surf Woodie', price: 0, supporter: true, paintable: true, desc: 'Classic estate with wood panels and a board on the roof.', wheels: { out: 0.05, rim: 'steel', whitewall: true, rimColor: 0xd9dde2 },
+    build: k => {
+      const t = tools(k), s = stock(k), wood = k.mat(0x9a5f30, { rough: 0.55, coat: 0.6 }), trimWood = k.mat(0xe2c79a, { rough: 0.5, coat: 0.5 });
+      t.loft([{ z: -2.1, w: 0.82, lo: -0.18, hi: 0.5, n: 5 }, { z: -1.95, w: 0.88, lo: -0.27, hi: 0.56, n: 5.5 }, { z: 0.9, w: 0.88, lo: -0.27, hi: 0.54, n: 5.5 }, { z: 1.7, w: 0.86, lo: -0.25, hi: 0.44, n: 4.6, top: 0.95 }, { z: 2.08, w: 0.78, lo: -0.18, hi: 0.3, n: 3.8 }], k.paint, 44);
+      t.loft([{ z: -2.05, w: 0.78, lo: 0.48, hi: 1.08, n: 6, top: 0.92 }, { z: -1.9, w: 0.82, lo: 0.48, hi: 1.12, n: 6, top: 0.88 }, { z: 0.2, w: 0.82, lo: 0.48, hi: 1.12, n: 6, top: 0.88 }, { z: 0.75, w: 0.78, lo: 0.48, hi: 0.66, n: 4.6, top: 0.92 }, { z: 0.95, w: 0.72, lo: 0.48, hi: 0.52, n: 4 }], s.glass, 40);
+      t.loft([{ z: -2.0, w: 0.66, lo: 1.06, hi: 1.12, n: 3 }, { z: -1.8, w: 0.69, lo: 1.08, hi: 1.15, n: 3 }, { z: 0.1, w: 0.69, lo: 1.08, hi: 1.15, n: 3 }, { z: 0.3, w: 0.64, lo: 1.04, hi: 1.1, n: 3 }], k.paint, 28);
+      t.both(d => {
+        t.box(0.02, 0.5, 2.9, wood, d * 0.885, 0.2, -0.55); t.box(0.03, 0.05, 2.95, trimWood, d * 0.89, 0.46, -0.55); t.box(0.03, 0.05, 2.95, trimWood, d * 0.89, -0.05, -0.55);
+        for (const z of [-1.95, -0.9, 0.1, 0.85]) t.box(0.035, 0.52, 0.05, trimWood, d * 0.892, 0.2, z);
+        for (const z of [-1.9, -0.75, 0.3]) t.box(0.05, 0.62, 0.06, k.paint, d * 0.77, 0.8, z);
+        t.cyl(0.14, 0.14, 0.06, s.chrome, d * 0.56, 0.24, 2.06, Math.PI / 2); t.cyl(0.115, 0.115, 0.02, s.lens, d * 0.56, 0.24, 2.09, Math.PI / 2); t.box(0.12, 0.2, 0.05, k.brake, d * 0.7, 0.34, -2.1);
+        for (const z of [-1.6, -0.2]) t.box(0.05, 0.08, 0.06, s.chrome, d * 0.55, 1.2, z);
+      });
+      t.box(1.62, 0.18, 0.14, s.chrome, 0, -0.08, 2.1); t.box(1.62, 0.16, 0.12, s.chrome, 0, -0.08, -2.12); t.box(0.7, 0.18, 0.04, s.chrome, 0, 0.12, 2.12);
+      for (let i = 0; i < 5; i++) t.box(0.64, 0.015, 0.02, s.trim, 0, 0.05 + i * 0.035, 2.14); plate(k, -2.14, 0.16);
+      t.box(1.2, 0.04, 0.05, s.trim, 0, 1.23, -1.6); t.box(1.2, 0.04, 0.05, s.trim, 0, 1.23, -0.2);
+      const board = t.loft([{ z: -2.3, w: 0.04, lo: 1.26, hi: 1.3, n: 2 }, { z: -1.9, w: 0.24, lo: 1.25, hi: 1.31, n: 2 }, { z: -0.6, w: 0.28, lo: 1.25, hi: 1.31, n: 2 }, { z: 0.5, w: 0.22, lo: 1.26, hi: 1.31, n: 2 }, { z: 0.85, w: 0.03, lo: 1.29, hi: 1.33, n: 2 }], k.mat(0x2fc0c8, { rough: 0.25, coat: 1 }), 24);
+      board.position.y = 0.0;
+      t.box(0.02, 0.012, 2.8, s.white, 0, 1.315, -0.7);
+      arches(k, k.paint, 0.885);
     },
   },
 ];

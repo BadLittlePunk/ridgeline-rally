@@ -789,6 +789,7 @@ export class Game {
       if (trail === 'sparkle') col = [[1, 0.9, 0.3], [0.6, 0.9, 1], [1, 0.6, 0.9]][Math.floor(Math.random() * 3)];
       if (trail === 'rainbow') { const c = new THREE.Color().setHSL((this.time * 0.5) % 1, 0.9, 0.6); col = [c.r, c.g, c.b]; }
       if (trail === 'fire') col = Math.random() < 0.5 ? [1, 0.45, 0.1] : [1, 0.85, 0.2];
+      if (trail === 'stardust') col = Math.random() < 0.6 ? [1, 0.86, 0.42] : [0.85, 0.95, 1];
       this.particles.emit(ex.x + (Math.random() - 0.5) * 0.5, ex.y, ex.z + (Math.random() - 0.5) * 0.5, 0, trail === 'fire' ? 1.5 : 0.3, 0, col, trail === 'sparkle' ? 0.15 : 0.3, trail === 'smoke' ? 1.2 : 0.8, trail === 'sparkle' ? 0 : 1.5);
     }
     this.particles.update(dt);

@@ -16,7 +16,7 @@ export interface CarLook {
   paint: number;
   wheels: WheelStyle;
   accessory: Accessory;
-  trail: 'none' | 'smoke' | 'sparkle' | 'rainbow' | 'fire';
+  trail: 'none' | 'smoke' | 'sparkle' | 'rainbow' | 'fire' | 'stardust';
   stripe?: Stripe;
   color2?: number;
   number?: number;      // door number 0-99, -1 for none

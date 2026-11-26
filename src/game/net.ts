@@ -3,11 +3,11 @@ import type { RunData } from './ghost';
 import type { CarLook } from '../vehicle/carModel';
 import { store } from './storage';
 
-export interface BoardEntry { id: string; name: string; time: number; date: string; hasGhost?: boolean; rank?: number; club?: string; }
-export interface ScoreEntry { id: string; name: string; score: number; club?: string; rank?: number; }
+export interface BoardEntry { id: string; name: string; time: number; date: string; hasGhost?: boolean; rank?: number; club?: string; supporter?: boolean; }
+export interface ScoreEntry { id: string; name: string; score: number; club?: string; rank?: number; supporter?: boolean; }
 export interface HubTrack { id: string; name: string; author: string; def: import('../world/gen').TrackDef; plays: number; votes: number; rating: number; created: string; }
 
-export interface RoomPlayer { id: string; name: string; look: CarLook; finished?: number | null; progress?: number; }
+export interface RoomPlayer { id: string; name: string; look: CarLook; finished?: number | null; progress?: number; supporter?: boolean; }
 export interface RoomInfo { code: string; seed: string; biome?: string; host: string; isPublic: boolean; state: 'lobby' | 'countdown' | 'racing' | 'results'; startAt: number; players: RoomPlayer[]; }
 
 export const net = {
