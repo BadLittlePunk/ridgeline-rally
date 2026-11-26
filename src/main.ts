@@ -13,6 +13,7 @@ import { Music } from './game/music';
 import { PhotoMode } from './game/photo';
 import { store } from './game/storage';
 import { weekKey } from './game/features';
+import { portal, IS_CRAZYGAMES } from './platform';
 
 const game = new Game(document.getElementById('game') as HTMLCanvasElement);
 const ui = new UI(game);
@@ -35,10 +36,32 @@ window.addEventListener('keydown', startAudio, { once: true });
 Object.assign(window as any, { game, editor, music });
 
 (async () => {
+  if (IS_CRAZYGAMES) {
+    await portal.init();
+    // a CrazyGames account carries progress between devices: take the cloud save if it is further along
+    if (portal.active && !sessionStorage.getItem('ridgeline:restored')) {
+      sessionStorage.setItem('ridgeline:restored', '1');
+      const cloud = portal.load('ridgeline:profile');
+      try {
+        if (cloud && (JSON.parse(cloud).xp ?? 0) > (store.profile.xp ?? 0)) {
+          for (const k of ['profile', 'settings', 'tracks']) { const v = portal.load('ridgeline:' + k); if (v) localStorage.setItem('ridgeline:' + k, v); }
+          location.reload();
+          return;
+        }
+      } catch { /* bad cloud data: keep the local save */ }
+    }
+    document.body.classList.add('cg');
+    const syncChat = () => document.body.classList.toggle('cg-nochat', portal.chatDisabled);
+    syncChat();
+    ui.applyVolume();
+    portal.onSettings(() => { ui.applyVolume(); syncChat(); });
+    portal.loading(true);
+  }
   net.ping();
   const d = todayKey();
   await game.load(dailySeed(d), 'daily', `#${dailyNumber(d)}`, 'menu');
-  const params = new URLSearchParams(location.search);
+  portal.loading(false);
+  const params = { get: (k: string) => portal.param(k) };
   const room = params.get('room');
   if (room) ui.joinFromLink(room);
   const shared = params.get('track');

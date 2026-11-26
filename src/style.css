@@ -256,3 +256,9 @@ a.btn { text-decoration: none; }
 /* shop test drive */
 .shop-actions { display: flex; flex-direction: column; align-items: stretch; gap: 2px; flex: none; }
 .shop-actions .ghost-btn { min-height: 30px; font-size: 13px; }
+
+/* CrazyGames build only (body.cg is never set on the website) */
+body.cg [data-act="open-support"] { display: none !important; }
+body.cg-nochat .chat-row { display: none !important; }
+.ad-block { position: fixed; inset: 0; z-index: 100; background: #000; }
+.res-double { margin: 6px auto 0; display: flex; align-items: center; gap: 6px; }

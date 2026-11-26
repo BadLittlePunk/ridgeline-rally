@@ -4,7 +4,7 @@ import { store, ACHIEVEMENTS, BODIES, WHEELS, TRAILS, ACCESSORIES, PAINTS, isUnl
 import { net, hub, RoomInfo, BoardEntry, HubTrack } from '../game/net';
 import type { FinishInfo } from '../game/game';
 import { levelOf, xpForLevel, weeklySeed, weekKey, TUTORIAL_TRACK } from '../game/features';
-import { STRIPES, STICKERS, CLASS_REQ, reqLabel, buyCar, ownsCar } from '../game/storage';
+import { STRIPES, STICKERS, CLASS_REQ, reqLabel, buyCar, ownsCar, addCash } from '../game/storage';
 import { SHOP_CARS, ShopBody, shopCar } from '../vehicle/shopCars';
 
 const medalDot = (m: number) => m ? `<i class="medal m${m}" title="${['', 'Bronze', 'Silver', 'Gold', 'Author'][m]}"></i>` : '';
@@ -14,6 +14,7 @@ import { CAR_CLASSES, CarClass } from '../vehicle/physics';
 import type { PhotoMode } from '../game/photo';
 import type { TrackEditor } from '../editor/editor';
 import { savedTracks, decodeTrack, trackSeed } from '../editor/tracks';
+import { api, portal, IS_CRAZYGAMES } from '../platform';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const esc = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
@@ -50,7 +51,7 @@ export class UI {
         if (e.kind === 'bank') this.toast(`+${e.value.toLocaleString()}`, 'Drift banked');
         else if (e.kind === 'lost') this.toast(`Chain lost`, `-${e.value.toLocaleString()} points`);
       },
-      chat: (name, text, emote) => this.addChat(name, text, !!emote),
+      chat: (name, text, emote) => { if (!emote && portal.chatDisabled) return; this.addChat(name, text, !!emote); },
       mpFinish: (name, time) => { this.mpResults.push({ name, time }); this.toast(`${name}`, `finished in ${fmtTime(time)}`); this.renderMpResults(); },
     };
     document.addEventListener('click', e => {
@@ -71,7 +72,7 @@ export class UI {
     });
     $<HTMLInputElement>('replaySeek').addEventListener('input', e => this.game.replaySeek(+(e.target as HTMLInputElement).value / 1000));
     this.hudLoop();
-    const sendChat = () => { const i = $<HTMLInputElement>('chatIn'); const t = i.value.trim(); if (t) { this.game.mp.chat(t); i.value = ''; } };
+    const sendChat = () => { const i = $<HTMLInputElement>('chatIn'); const t = i.value.trim(); if (t && !portal.chatDisabled) { this.game.mp.chat(t); i.value = ''; } };
     $('chatSend').onclick = sendChat;
     $<HTMLInputElement>('chatIn').onkeydown = e => { if (e.key === 'Enter') sendChat(); e.stopPropagation(); };
     document.querySelectorAll<HTMLElement>('[data-emote]').forEach(b => b.onclick = () => this.game.mp.emote(b.dataset.emote!));
@@ -170,7 +171,8 @@ export class UI {
       case 'recover': g.setPaused(false); $('pause').classList.add('hidden'); g.recover(); break;
       case 'toggle-ghost': g.toggleGhost(); break;
       case 'quit': await this.quitToMenu(); break;
-      case 'retry': if (g.mode === 'multi') { $('results').classList.add('hidden'); g.restart(); } else { await g.loadGhost(); g.restart(); } break;
+      case 'retry': if (IS_CRAZYGAMES && g.state === 'finished' && g.mode !== 'multi') await this.adBreak('midgame');
+        if (g.mode === 'multi') { $('results').classList.add('hidden'); g.restart(); } else { await g.loadGhost(); g.restart(); } break;
       case 'replay': g.startReplay(); break;
       case 'replay-exit': g.exitReplay(); g.setState('finished'); this.show('results'); break;
       case 'replay-speed': {
@@ -185,7 +187,7 @@ export class UI {
       case 'mp-leave': g.mp.leave(); g.clearRemotes(); this.renderRoom(null); await this.quitToMenu(); break;
       case 'copy-invite': {
         const code = g.mp.room?.code; if (!code) break;
-        const link = `${location.origin}${location.pathname}?room=${code}`;
+        const link = portal.link({ room: code });
         try { await navigator.clipboard.writeText(link); this.toast('Invite link copied', link); } catch { this.toast('Room code', code); }
         break;
       }
@@ -235,7 +237,7 @@ export class UI {
     $('netStatus').classList.toggle('on', online);
     $('netStatus').textContent = online ? 'Online' : 'Offline, times saved on this device';
     if (online && !store.profile.supporter) {
-      try { const r = await fetch(`/api/supporter/${encodeURIComponent(store.profile.id)}`); if (r.ok && (await r.json()).supporter) { store.profile.supporter = true; store.saveProfile(); } } catch { /* offline */ }
+      try { const r = await fetch(api(`/api/supporter/${encodeURIComponent(store.profile.id)}`)); if (r.ok && (await r.json()).supporter) { store.profile.supporter = true; store.saveProfile(); } } catch { /* offline */ }
     }
     document.body.classList.toggle('is-supporter', store.profile.supporter);
     const b = await net.leaderboard(seed);
@@ -410,7 +412,7 @@ export class UI {
     const p = store.profile;
     this.openModal('Support the game', '<div class="note">Loading…</div>');
     let cfg = { supportUrl: '', redeem: false };
-    try { const r = await fetch('/api/config'); if (r.ok) cfg = await r.json(); } catch { /* offline */ }
+    try { const r = await fetch(api('/api/config')); if (r.ok) cfg = await r.json(); } catch { /* offline */ }
     const perks = SHOP_CARS.filter(c => c.supporter).map(c => `<li><b>${c.name}</b> <span class="muted">${c.desc}</span></li>`).join('')
       + '<li><b>Stardust trail</b> <span class="muted">A golden sparkle behind your car.</span></li><li><b>Supporter star</b> <span class="muted">Next to your name on every leaderboard and in race rooms.</span></li>';
     $('modalBody').innerHTML = `
@@ -428,7 +430,7 @@ export class UI {
       if (!code) return;
       btn.disabled = true; msg.textContent = 'Checking…'; msg.className = 'note left';
       try {
-        const r = await fetch('/api/redeem', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code, id: p.id, name: p.name }) });
+        const r = await fetch(api('/api/redeem'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code, id: p.id, name: p.name }) });
         const out = await r.json().catch(() => ({}));
         if (r.ok && out.supporter) {
           p.supporter = true; store.saveProfile(); document.body.classList.add('is-supporter');
@@ -501,6 +503,7 @@ export class UI {
       g.ghostVisible = s.showGhost;
       store.saveSettings(); store.saveProfile();
       g.audio.setVolume(s.volume);
+      if (IS_CRAZYGAMES) this.applyVolume();
       if (g.chase) g.chase.baseFov = s.fov;
       g.mp.send({ t: 'look', look: p.look, name: p.name });
       this.closeModal();
@@ -627,7 +630,7 @@ export class UI {
     g.rebuildCar({ ...p.look, body: car.id }); // 3D preview only; nothing is saved until bought
     $('shopCash').textContent = money(p.cash);
     const list = $('shopList'), top = list.scrollTop;
-    list.innerHTML = SHOP_CARS.map(c => {
+    list.innerHTML = SHOP_CARS.filter(c => !IS_CRAZYGAMES || !c.supporter || ownsCar(c.id)).map(c => {
       const have = ownsCar(c.id);
       const tag = have ? (p.look.body === c.id ? 'Driving' : 'Owned') : c.supporter ? 'Supporter thank-you' : money(c.price);
       return `<button class="sitem ${c.id === this.shopSel ? 'on' : ''} ${c.supporter ? 'supp' : ''} ${have ? 'have' : c.supporter || p.cash < c.price ? 'poor' : ''}" data-car="${c.id}">${c.name}<small>${tag}</small></button>`;
@@ -680,6 +683,53 @@ export class UI {
     this.ending = false;
   }
 
+  // ------------------------------------------------------------------ CrazyGames (only used in that build)
+  private inAd = false;
+  /** Game sound respects the CrazyGames mute setting and goes silent during ads. */
+  applyVolume() {
+    const silent = this.inAd || portal.muted;
+    this.game.audio.setVolume(silent ? 0 : store.settings.volume);
+    (window as any).music?.setVolume(silent ? 0 : store.settings.music);
+  }
+  /** Show an ad with the game paused, muted and the screen blocked. Resolves true if it was watched. */
+  private async adBreak(type: 'midgame' | 'rewarded'): Promise<boolean> {
+    if (!portal.active || this.inAd) return false;
+    let block = document.getElementById('adBlock');
+    if (!block) { block = document.createElement('div'); block.id = 'adBlock'; block.className = 'ad-block hidden'; document.body.appendChild(block); }
+    const wasPaused = this.game.paused;
+    return portal.ad(type, {
+      start: () => { this.inAd = true; block!.classList.remove('hidden'); this.game.setPaused(true); this.applyVolume(); },
+      end: () => { this.inAd = false; block!.classList.add('hidden'); this.game.setPaused(wasPaused); this.applyVolume(); },
+    });
+  }
+  /** Results screen: watch an ad to double this run's cash (once per run). */
+  private offerDouble(earned: number) {
+    if (!IS_CRAZYGAMES) return;
+    let b = document.getElementById('resDouble') as HTMLButtonElement | null;
+    if (!b) {
+      b = document.createElement('button');
+      b.id = 'resDouble'; b.className = 'btn small res-double';
+      $('resCash').insertAdjacentElement('afterend', b);
+    }
+    const show = portal.active && earned > 0 && this.game.mode !== 'multi' && this.game.mode !== 'tutorial';
+    b.classList.toggle('hidden', !show);
+    if (!show) return;
+    b.disabled = false;
+    b.innerHTML = `<svg class="i" aria-hidden="true"><use href="#i-play"/></svg>Watch an ad: double to +${money(earned * 2)}`;
+    b.onclick = async () => {
+      b!.disabled = true;
+      const ok = await this.adBreak('rewarded');
+      if (ok) {
+        addCash(earned);
+        b!.textContent = `Doubled! +${money(earned)} extra`;
+        this.toast('Cash doubled', `+${money(earned)}`);
+      } else {
+        b!.disabled = false;
+        this.toast('No ad available right now', 'Try again in a moment');
+      }
+    };
+  }
+
   // ------------------------------------------------------------------ results
   private showResults(info: FinishInfo) {
     const g = this.game;
@@ -708,6 +758,8 @@ export class UI {
     if (c.medal) parts.push(`medal ${money(c.medal)}`);
     if (c.drift) parts.push(`drifts ${money(c.drift)}`);
     $('resCash').textContent = `+${money(c.finish + c.medal + c.drift)} (${parts.join(' · ')})`;
+    this.offerDouble(c.finish + c.medal + c.drift);
+    if (info.newPB || info.medal >= 3) portal.happytime();
     $('resXp').textContent = `+${Math.round(info.xp)} XP · Level ${levelOf(store.profile.xp)}${info.levelUp ? ' LEVEL UP!' : ''}`;
     const tid = g.mode === 'track' ? g.hubTrackId : null;
     $('resRate').classList.toggle('hidden', !tid);
@@ -751,6 +803,7 @@ export class UI {
     const tick = () => {
       requestAnimationFrame(tick);
       const g = this.game;
+      if (IS_CRAZYGAMES) portal.gameplay(!g.paused && !this.inAd && ['ready', 'countdown', 'racing', 'lobby'].includes(g.state));
       if ($('hud').classList.contains('hidden') && g.state !== 'replay') return;
       if (!g.world) return;
       const h = g.hud();

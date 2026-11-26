@@ -4,6 +4,7 @@ import type { CarClass } from '../vehicle/physics';
 import { levelOf } from './features';
 import { shopCar, ShopBody } from '../vehicle/shopCars';
 import type { RunData } from './ghost';
+import { portal } from '../platform';
 
 export interface Settings {
   quality: 'low' | 'medium' | 'high';
@@ -42,7 +43,11 @@ export interface Record_ { best: number; splits: number[]; date: string; }
 
 const K = (s: string) => 'ridgeline:' + s;
 const load = <T>(k: string, d: T): T => { try { const v = localStorage.getItem(K(k)); return v ? { ...d, ...JSON.parse(v) } : d; } catch { return d; } };
-const save = (k: string, v: unknown) => { try { localStorage.setItem(K(k), JSON.stringify(v)); } catch { /* quota */ } };
+const save = (k: string, v: unknown) => {
+  const json = JSON.stringify(v);
+  try { localStorage.setItem(K(k), json); } catch { /* quota */ }
+  portal.save(K(k), json); // CrazyGames cloud save (does nothing on the website)
+};
 
 function randomName() {
   const a = ['Swift', 'Dusty', 'Turbo', 'Pine', 'Rally', 'Gravel', 'Misty', 'Sunny', 'Ridge', 'Drifty', 'Rapid', 'Lucky'];

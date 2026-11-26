@@ -1,3 +1,6 @@
 node_modules
 dist
 server/data
+dist-crazygames
+crazygames/*.zip
+crazygames/*.mp4

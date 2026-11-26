@@ -114,6 +114,12 @@ const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
   const parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
   if (parts[0] === 'api') {
+    // the game also runs from game portals (e.g. CrazyGames), which call this API from their own site
+    res.setHeader('access-control-allow-origin', '*');
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, { 'access-control-allow-methods': 'GET, POST, OPTIONS', 'access-control-allow-headers': 'content-type', 'access-control-max-age': '86400' });
+      return res.end();
+    }
     if (parts[1] === 'health') return send(res, 200, { ok: true, rooms: rooms.size });
     if (parts[1] === 'config') return send(res, 200, { supportUrl: SUPPORT_URL, redeem: !!SUPPORTER_SECRET });
     if (parts[1] === 'supporter' && parts[2]) return send(res, 200, { supporter: !!db.supporters[clean(parts[2], 64)] });

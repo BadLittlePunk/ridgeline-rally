@@ -19,6 +19,7 @@ import { levelOf } from './features';
 import { net, hub, Multiplayer, RoomInfo } from './net';
 import { nameTagTexture } from '../world/textures';
 import { encodeTrack } from '../editor/tracks';
+import { portal } from '../platform';
 
 export type Mode = 'daily' | 'past' | 'practice' | 'random' | 'custom' | 'multi' | 'track' | 'drift' | 'weekly' | 'tutorial' | 'testdrive';
 export const TEST_DRIVE_SECONDS = 60;
@@ -497,10 +498,9 @@ export class Game {
 
   /** Link that loads this map with my ghost to beat. */
   duelLink(): string {
-    const q = new URLSearchParams({ duel: this.recSeed, id: store.profile.id, map: this.seed, mode: this.mode });
-    let link = `${location.origin}${location.pathname}?${q}`;
-    if (this.currentTrack) link += '&track=' + encodeTrack(this.currentTrack);
-    return link;
+    const q: Record<string, string> = { duel: this.recSeed, id: store.profile.id, map: this.seed, mode: this.mode };
+    if (this.currentTrack) q.track = encodeTrack(this.currentTrack);
+    return portal.link(q);
   }
 
   // ------------------------------------------------------------------ replay

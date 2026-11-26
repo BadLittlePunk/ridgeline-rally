@@ -1,6 +1,7 @@
 // Saved custom tracks, share-link encoding and stable track ids (used as leaderboard seeds).
 import type { TrackDef } from '../world/gen';
 import { hashString } from '../world/rng';
+import { portal } from '../platform';
 
 export interface SavedTrack { id: string; def: TrackDef; updated: number; }
 
@@ -53,7 +54,7 @@ export function decodeTrack(code: string): TrackDef | null {
 }
 
 export function shareLink(def: TrackDef): string {
-  return `${location.origin}${location.pathname}?track=${encodeTrack(def)}`;
+  return portal.link({ track: encodeTrack(def) });
 }
 
 export const savedTracks = {
@@ -65,9 +66,12 @@ export const savedTracks = {
     const nid = id ?? Math.random().toString(36).slice(2, 10);
     all.push({ id: nid, def: normalise(def), updated: Date.now() });
     localStorage.setItem(KEY, JSON.stringify(all));
+    portal.save(KEY, JSON.stringify(all));
     return nid;
   },
   remove(id: string) {
-    localStorage.setItem(KEY, JSON.stringify(this.list().filter(t => t.id !== id)));
+    const rest = JSON.stringify(this.list().filter(t => t.id !== id));
+    localStorage.setItem(KEY, rest);
+    portal.save(KEY, rest);
   },
 };
