@@ -37,7 +37,7 @@ export const net = {
       return r.ok ? await r.json() : null;
     } catch { return null; }
   },
-  async submit(run: RunData): Promise<{ rank: number | null; total: number; wr: number | null }> {
+  async submit(run: RunData): Promise<{ rank: number | null; total: number; wr: number | null; wrName?: string | null }> {
     store.addLocalBoard(run.seed, { name: run.name, time: run.time, id: store.profile.id, date: new Date().toISOString() });
     if (this.online) {
       try {
@@ -48,6 +48,22 @@ export const net = {
     const b = store.localBoard(run.seed);
     const rank = b.findIndex(e => e.id === store.profile.id) + 1;
     return { rank: rank || null, total: b.length, wr: b[0]?.time ?? null };
+  },
+};
+
+export interface RecordEvent { seed: string; id: string; name: string; time: number; prevId: string | null; prevName: string | null; prevTime: number | null; at: number }
+export interface TopRun extends RunData { rank: number; club?: string }
+
+/** New track records since a time (for the pop-up) and the top runs of a track with their ghosts. */
+export const records = {
+  async since(t: number): Promise<{ now: number; records: RecordEvent[] } | null> {
+    if (!net.online) return null;
+    try { const r = await fetch(api(`/api/records?since=${t}`)); return r.ok ? await r.json() : null; } catch { return null; }
+  },
+  async topGhosts(seed: string, n = 100): Promise<TopRun[]> {
+    const r = await fetch(api(`/api/ghosts/${encodeURIComponent(seed)}?n=${n}`));
+    if (!r.ok) throw new Error('Could not load the replays');
+    return (await r.json()).map((x: TopRun) => ({ ...x, seed }));
   },
 };
 

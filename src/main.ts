@@ -12,7 +12,7 @@ import { decodeTrack, trackSeed } from './editor/tracks';
 import { Music } from './game/music';
 import { PhotoMode } from './game/photo';
 import { store } from './game/storage';
-import { weekKey } from './game/features';
+import { weekKey, weeklySeed } from './game/features';
 import { portal, IS_CRAZYGAMES } from './platform';
 
 const game = new Game(document.getElementById('game') as HTMLCanvasElement);
@@ -69,6 +69,13 @@ Object.assign(window as any, { game, editor, music });
   const room = params.get('room');
   if (room) ui.joinFromLink(room);
   else if (portal.instantMultiplayer) ui.startInstantRoom();
+  // record replay for videos: ?showcase=daily (or weekly, or a seed) &vertical=1 &n=100 &speed=1
+  const sc = params.get('showcase');
+  if (sc) {
+    const seed = sc === 'daily' ? dailySeed(d) : sc === 'weekly' ? weeklySeed() : sc;
+    await ui.openShowcase(seed, params.get('vertical') === '1', Number(params.get('n')) || 100, Number(params.get('speed')) || 1);
+    return;
+  }
   const shared = params.get('track');
   const def = shared ? decodeTrack(shared) : null;
   if (shared && !def) ui.toast('Could not open that track link');

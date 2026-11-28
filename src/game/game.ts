@@ -23,10 +23,12 @@ import { net, hub, Multiplayer, RoomInfo } from './net';
 import { nameTagTexture } from '../world/textures';
 import { encodeTrack } from '../editor/tracks';
 import { Rivals } from './rivals';
+import { Showcase } from './showcase';
+import { records } from './net';
 
 export type Mode = 'daily' | 'past' | 'practice' | 'random' | 'custom' | 'multi' | 'track' | 'drift' | 'weekly' | 'tutorial' | 'testdrive';
 export const TEST_DRIVE_SECONDS = 60;
-export type State = 'loading' | 'menu' | 'garage' | 'ready' | 'countdown' | 'racing' | 'finished' | 'replay' | 'lobby' | 'editor';
+export type State = 'loading' | 'menu' | 'garage' | 'ready' | 'countdown' | 'racing' | 'finished' | 'replay' | 'lobby' | 'editor' | 'showcase';
 
 export const EPOCH = Date.UTC(2026, 10, 1); // daily #1 = 2026-11-01
 export const todayKey = (offsetDays = 0) => new Date(Date.now() - offsetDays * 86400000).toISOString().slice(0, 10);
@@ -91,10 +93,13 @@ export interface UIHooks {
   cash(amount: number, why: string): void;
   driftEvent(e: { kind: 'bank' | 'lost' | 'combo'; value: number }): void;
   chat(name: string, text: string, emote?: boolean): void;
+  /** the record holder of the track being raced changed (or was just loaded) */
+  record(r: { name: string; time: number; id: string } | null): void;
 }
 
 export interface FinishInfo {
   time: number; pb: number | null; newPB: boolean; rank: number | null; total: number; wr: number | null; submitted: boolean;
+  wrName?: string | null;
   cash: { finish: number; medal: number; drift: number; place?: number };
   /** finishing position against the AI rivals (CrazyGames build) */
   place?: number | null; field?: number;
@@ -134,6 +139,47 @@ export class Game {
   /** a car being tried out from the shop (mode 'testdrive') */
   testLook: CarLook | null = null;
   testLeft = 0;
+  /** top-100 record replay (null when not showing one) */
+  showcase: Showcase | null = null;
+  /** lock the canvas to an aspect ratio (9:16 for phone videos), centred in the window */
+  aspectLock: number | null = null;
+
+  /** Load a track and replay its top runs together from above, following the record. */
+  async startShowcase(seed: string, mode: Mode, label: string, opts: { vertical?: boolean; n?: number; speed?: number; track?: TrackDef } = {}) {
+    const runs = await records.topGhosts(seed, opts.n ?? 100);
+    if (!runs.length) throw new Error('No replays on this track yet');
+    await this.load(seed, mode, label, 'showcase', opts.track);
+    this.car!.root.visible = false;
+    this.clearGhost();
+    this.rivals?.dispose(); this.rivals = null;
+    this.showcase = new Showcase(this.world!, this.scene, this.camera, runs, { title: label, vertical: !!opts.vertical, speed: opts.speed ?? 1 }, () => this.ui.toast('Press Esc to leave the replay'));
+    this.aspectLock = this.showcase.aspect;
+    this.resize();
+  }
+
+  exitShowcase() {
+    this.showcase?.dispose(); this.showcase = null;
+    this.aspectLock = null;
+    this.resize();
+    if (this.car) this.car.root.visible = true;
+  }
+
+  /** who holds the record on the track being raced (null = nobody yet / not a timed mode) */
+  record: { name: string; time: number; id: string } | null = null;
+  get hasRecords() { return !['drift', 'multi', 'testdrive', 'tutorial'].includes(this.mode); }
+  /** Look up the record holder in the background and tell the UI. */
+  fetchRecord() {
+    const seed = this.recSeed;
+    this.record = null;
+    this.ui?.record(null);
+    if (!this.hasRecords) return;
+    net.leaderboard(seed).then(b => {
+      if (seed !== this.recSeed) return; // moved on to another track meanwhile
+      const top = b.entries[0];
+      this.record = top ? { name: top.name, time: top.time, id: top.id } : null;
+      this.ui.record(this.record);
+    }).catch(() => { /* offline */ });
+  }
   /** AI rivals (CrazyGames build, single-player races) */
   rivals: Rivals | null = null;
   get rivalsOn() { return IS_CRAZYGAMES && ['daily', 'past', 'practice', 'random', 'weekly', 'track', 'custom'].includes(this.mode); }
@@ -219,7 +265,11 @@ export class Game {
   }
 
   resize() {
-    const w = window.innerWidth, h = window.innerHeight;
+    const h = window.innerHeight;
+    const w = this.aspectLock ? Math.min(window.innerWidth, Math.round(h * this.aspectLock)) : window.innerWidth;
+    const cv = this.renderer.domElement;
+    cv.style.width = this.aspectLock ? w + 'px' : '';
+    cv.style.left = this.aspectLock ? Math.round((window.innerWidth - w) / 2) + 'px' : '';
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
@@ -260,6 +310,7 @@ export class Game {
     if (!store.profile.stats.biomes.includes(world.biome.id)) { /* recorded on finish */ }
     this.ui.loading('Warming up…', 95);
     try { await Promise.race([this.renderer.compileAsync(this.scene, this.camera), new Promise(r => setTimeout(r, 3000))]); } catch { /* compiled on first use instead */ }
+    this.fetchRecord();
     this.ui.loading('Ready!', 100);
     if (then === 'ready' && this.rivals) this.startCountdown(); else this.setState(then);
   }
@@ -291,6 +342,7 @@ export class Game {
     this.view = null; this.world = null;
     this.clearGhost();
     this.rivals?.dispose(); this.rivals = null;
+    if (this.showcase) this.exitShowcase();
     this.particles?.clear(); this.skids?.clear();
     if (this.replay) { this.replay.car.dispose(this.scene); this.replay = null; }
   }
@@ -517,8 +569,9 @@ export class Game {
     if (this.mode !== 'practice' && this.mode !== 'tutorial') {
       const res = await net.submit(newPB ? run : { ...run, time: pb, frames: store.ghost(key)?.frames ?? run.frames, splits: rec?.splits ?? run.splits });
       rank = res.rank; total = res.total; wr = res.wr; submitted = true;
+      if (res.wr != null && res.wrName) { this.record = { name: res.wrName, time: res.wr, id: rank === 1 ? store.profile.id : this.record?.id ?? '' }; this.ui.record(this.record); }
     }
-    this.ui.finished({ time, pb, newPB, rank, total, wr, submitted, cash, medal, medals, xp, levelUp, drift: null, place, field });
+    this.ui.finished({ time, pb, newPB, rank, total, wr, wrName: this.record?.name ?? null, submitted, cash, medal, medals, xp, levelUp, drift: null, place, field });
   }
 
   /** Link that loads this map with my ghost to beat. */
@@ -617,6 +670,13 @@ export class Game {
     if (this.state === 'editor' && this.editorHooks) {
       this.editorHooks.update(dt);
       this.view.update(dt, this.time, this.editorHooks.focus());
+      this.audio.update(0, 0, 0, 0, false, false, false);
+      this.renderer.render(this.scene, this.camera);
+      return;
+    }
+
+    if (this.state === 'showcase') {
+      if (this.showcase) { this.showcase.update(dt); this.view.update(dt, this.time, this.showcase.focus); }
       this.audio.update(0, 0, 0, 0, false, false, false);
       this.renderer.render(this.scene, this.camera);
       return;

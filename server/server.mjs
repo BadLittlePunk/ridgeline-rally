@@ -5,6 +5,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 import { WebSocketServer } from 'ws';
 import { checkCode } from './supporters.mjs';
 
@@ -83,6 +84,41 @@ setInterval(flush, 2000);
 
 const clean = (s, n = 24) => String(s ?? '').replace(/[^\w\- .:]/g, '').slice(0, n);
 
+/** New track records, newest last (in memory; clients poll /api/records to show a pop-up). */
+const records = [];
+const GHOSTS_KEPT = 100;          // ghosts kept per track (the top-100 replay uses them)
+const OLD_GHOSTS_KEPT = 10;       // for daily maps more than 10 days old
+
+/** Send JSON gzipped when the client accepts it (big ghost bundles). */
+function sendBig(req, res, obj) {
+  const body = JSON.stringify(obj);
+  if (/\bgzip\b/.test(req.headers['accept-encoding'] || '')) {
+    zlib.gzip(body, (err, buf) => {
+      if (err) return send(res, 500, { error: 'gzip failed' });
+      res.writeHead(200, { 'content-type': 'application/json', 'content-encoding': 'gzip', 'cache-control': 'no-store' });
+      res.end(buf);
+    });
+  } else { res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(body); }
+}
+
+/** Ghost frames at 10 per second instead of 30 (plenty for a replay, a third of the size). */
+function thinFrames(f) {
+  const n = f.length / 9, out = [];
+  for (let i = 0; i < n; i++) if (i % 3 === 0 || i === n - 1) for (let k = 0; k < 9; k++) out.push(f[i * 9 + k]);
+  return out;
+}
+
+/** Old daily maps keep only their top ghosts, so memory stays small. */
+function pruneOldGhosts() {
+  const cutoff = Date.now() - 10 * 86400e3;
+  for (const seed of Object.keys(db.runs)) {
+    const m = /^daily-(\d{4}-\d{2}-\d{2})/.exec(seed);
+    if (!m || Date.parse(m[1]) > cutoff) continue;
+    board(seed).slice(OLD_GHOSTS_KEPT).forEach(r => { if (r.frames) { delete r.frames; markDirty(seed, r.id); } });
+  }
+}
+setInterval(pruneOldGhosts, 6 * 3600e3).unref();
+
 function board(seed) {
   const runs = Object.values(db.runs[seed] || {});
   runs.sort((a, b) => a.time - b.time);
@@ -145,6 +181,17 @@ const server = http.createServer((req, res) => {
       const list = board(clean(parts[2], 64)).slice(0, 100).map((r, i) => ({ id: r.id, name: r.name, club: r.club || '', time: r.time, date: r.date, rank: i + 1, hasGhost: !!r.frames, supporter: !!db.supporters[r.id] }));
       return send(res, 200, list);
     }
+    if (parts[1] === 'records') {
+      const since = Number(url.searchParams.get('since')) || 0;
+      return send(res, 200, { now: Date.now(), records: records.filter(r => r.at > since).slice(-30) });
+    }
+    // the top runs of a track with their ghosts, for the top-100 replay
+    if (parts[1] === 'ghosts' && parts[2]) {
+      const n = Math.max(1, Math.min(GHOSTS_KEPT, Number(url.searchParams.get('n')) || GHOSTS_KEPT));
+      const list = board(clean(parts[2], 64)).filter(r => r.frames).slice(0, n)
+        .map((r, i) => ({ id: r.id, name: r.name, club: r.club || '', time: r.time, rank: i + 1, look: r.look, splits: r.splits, frames: thinFrames(r.frames) }));
+      return sendBig(req, res, list);
+    }
     if (parts[1] === 'ghost' && parts[2] && parts[3]) {
       const r = (db.runs[clean(parts[2], 64)] || {})[clean(parts[3], 64)];
       if (!r || !r.frames) return send(res, 404, { error: 'not found' });
@@ -165,16 +212,22 @@ const server = http.createServer((req, res) => {
           const lastT = frames[frames.length - 9] * 1000;
           if (Math.abs(lastT - time) > 1500) return send(res, 400, { error: 'ghost/time mismatch' });
           db.runs[seed] ??= {};
+          const top = board(seed)[0];
           const prev = db.runs[seed][id];
           if (!prev || time < prev.time) {
             db.runs[seed][id] = { id, name: clean(run.name), club: clean(run.club, 5).toUpperCase(), time, date: new Date().toISOString(), splits: (run.splits || []).slice(0, 20).map(Number), look: run.look, frames };
             markDirty(seed, id);
           } else if (prev) { prev.name = clean(run.name); prev.club = clean(run.club, 5).toUpperCase(); markDirty(seed, id); }
           const b = board(seed);
-          // keep ghosts only for the top 50 to bound storage
-          b.slice(50).forEach(r => { if (r.frames) { delete r.frames; markDirty(seed, r.id); } });
+          // keep ghosts only for the top runs to bound storage
+          b.slice(GHOSTS_KEPT).forEach(r => { if (r.frames) { delete r.frames; markDirty(seed, r.id); } });
           const rank = b.findIndex(r => r.id === id) + 1;
-          send(res, 200, { rank, total: b.length, wr: b[0]?.time ?? null });
+          // a new track record: everyone online gets a pop-up
+          if (rank === 1 && (!top || time < top.time)) {
+            records.push({ seed, id, name: b[0].name, time, prevId: top && top.id !== id ? top.id : null, prevName: top && top.id !== id ? top.name : null, prevTime: top ? top.time : null, at: Date.now() });
+            if (records.length > 200) records.splice(0, records.length - 200);
+          }
+          send(res, 200, { rank, total: b.length, wr: b[0]?.time ?? null, wrName: b[0]?.name ?? null });
         } catch (e) { send(res, 400, { error: 'bad json' }); }
       });
       return;
@@ -353,4 +406,4 @@ wss.on('connection', ws => {
   ws.on('close', () => leave(ws));
 });
 
-initStorage().catch(e => { console.error('Database unavailable, falling back to local file:', e.message); pool = null; try { db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8')); } catch { /* fresh */ } fs.mkdirSync(DATA_DIR, { recursive: true }); }).then(() => server.listen(PORT, () => console.log(`Ridgeline Rally server on http://localhost:${PORT}${SERVE_DIST ? ' (serving dist)' : ''}`)));
+initStorage().then(pruneOldGhosts).catch(e => { console.error('Database unavailable, falling back to local file:', e.message); pool = null; try { db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8')); } catch { /* fresh */ } fs.mkdirSync(DATA_DIR, { recursive: true }); }).then(() => server.listen(PORT, () => console.log(`Ridgeline Rally server on http://localhost:${PORT}${SERVE_DIST ? ' (serving dist)' : ''}`)));

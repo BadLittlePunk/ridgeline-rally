@@ -1,10 +1,10 @@
 // DOM user interface: menus, modals, garage, HUD, results, replay controls, toasts.
 import { Game, State, fmtTime, todayKey, dailySeed, dailyNumber, biomeForSeed, Mode } from '../game/game';
 import { store, ACHIEVEMENTS, BODIES, WHEELS, TRAILS, ACCESSORIES, PAINTS, isUnlocked, Item } from '../game/storage';
-import { net, hub, RoomInfo, BoardEntry, HubTrack } from '../game/net';
+import { net, hub, records, RoomInfo, BoardEntry, HubTrack, RecordEvent } from '../game/net';
 import type { FinishInfo } from '../game/game';
 import { levelOf, xpForLevel, weeklySeed, weekKey, TUTORIAL_TRACK } from '../game/features';
-import { STRIPES, STICKERS, CLASS_REQ, reqLabel, buyCar, ownsCar, addCash } from '../game/storage';
+import { STRIPES, STICKERS, CLASS_REQ, reqLabel, buyCar, ownsCar, addCash, FINISHES, RIM_STYLES, RIM_COLORS, GLOWS, GLOW_REQ, refundNotice } from '../game/storage';
 import { SHOP_CARS, ShopBody, shopCar } from '../vehicle/shopCars';
 
 const medalDot = (m: number) => m ? `<i class="medal m${m}" title="${['', 'Bronze', 'Silver', 'Gold', 'Author'][m]}"></i>` : '';
@@ -56,6 +56,7 @@ export class UI {
         if (e.kind === 'bank') this.toast(`+${e.value.toLocaleString()}`, 'Drift banked');
         else if (e.kind === 'lost') this.toast(`Chain lost`, `-${e.value.toLocaleString()} points`);
       },
+      record: r => this.showRecord(r),
       chat: (name, text, emote) => { if (!emote && portal.chatDisabled) return; this.addChat(name, text, !!emote); },
       mpFinish: (name, time) => { this.mpResults.push({ name, time }); this.toast(`${name}`, `finished in ${fmtTime(time)}`); this.renderMpResults(); },
     };
@@ -83,6 +84,8 @@ export class UI {
     $<HTMLInputElement>('chatIn').onkeydown = e => { if (e.key === 'Enter') sendChat(); e.stopPropagation(); };
     document.querySelectorAll<HTMLElement>('[data-emote]').forEach(b => b.onclick = () => this.game.mp.emote(b.dataset.emote!));
     setInterval(() => this.updateCountdown(), 1000);
+    this.watchRecords();
+    if (refundNotice) setTimeout(() => this.toast('Novelty cars retired', `Refunded ${money(refundNotice!.cash)} for ${refundNotice!.cars} car${refundNotice!.cars > 1 ? 's' : ''} — check out the new ones in the shop!`), 2500);
   }
 
   // ------------------------------------------------------------------ state
@@ -101,6 +104,7 @@ export class UI {
       case 'finished': if (g.mode === 'multi') this.show('hud', 'results'); break;
       case 'replay': this.show('hud', 'replayBar'); break;
       case 'editor': this.show('editor'); break;
+      case 'showcase': this.show(); break;
     }
     $('hudTrack').textContent = g.label;
     document.querySelectorAll<HTMLElement>('[data-trackonly]').forEach(el => el.classList.toggle('hidden', g.mode !== 'track' || !g.currentTrack));
@@ -109,11 +113,13 @@ export class UI {
     $('hudDrift').classList.toggle('hidden', g.mode !== 'drift');
     if (s !== 'ready' && s !== 'racing' && s !== 'countdown') $('hudHint').classList.add('hidden');
     $('minimap').classList.toggle('hidden', !store.settings.showMinimap);
+    $('hudRec').classList.toggle('hidden', !(g.hasRecords && ['ready', 'countdown', 'racing'].includes(s)));
     document.getElementById('skipTut')?.classList.toggle('hidden', !(g.mode === 'tutorial' && ['ready', 'racing'].includes(s)));
   }
 
   private togglePause() {
     const g = this.game;
+    if (g.state === 'showcase') { void this.leaveShowcase(); return; }
     if (g.mode === 'testdrive' && !g.paused) { this.endTestDrive(); return; } // Esc simply ends a test drive
     if (!['ready', 'racing', 'lobby', 'countdown'].includes(g.state) && !g.paused) return;
     if (!$('modal').classList.contains('hidden')) { this.closeModal(); return; }
@@ -248,7 +254,8 @@ export class UI {
     }
     document.body.classList.toggle('is-supporter', store.profile.supporter);
     const b = await net.leaderboard(seed);
-    $('dailyWR').textContent = b.entries[0] ? `${fmtTime(b.entries[0].time)}` : '—';
+    const top = b.entries[0];
+    $('dailyWR').innerHTML = top ? `${fmtTime(top.time)} <small class="by">${esc(top.name)}${top.id === store.profile.id ? ' (you)' : ''}</small>` : '<small class="by">No record yet</small>';
     this.updateCountdown();
   }
 
@@ -259,6 +266,87 @@ export class UI {
     const el = $('dailyCountdown');
     if (el) el.textContent = `${String(Math.floor(s / 3600)).padStart(2, '0')}:${String(Math.floor(s / 60) % 60).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
   }
+
+  // ------------------------------------------------------------------ top-100 replay
+  /** Replay the top runs of a track (a daily/weekly seed, or the track being driven). */
+  async openShowcase(seed: string, vertical: boolean, n = 100, speed = 1) {
+    const g = this.game;
+    const isDaily = seed.startsWith('daily-'), isWeekly = seed.startsWith('weekly-');
+    const label = isDaily ? `Daily #${dailyNumber(seed.slice(6))}` : isWeekly ? `Weekly ${seed.slice(12)}` : g.label;
+    const mode: Mode = isDaily ? (seed === dailySeed(todayKey()) ? 'daily' : 'past') : isWeekly ? 'weekly' : g.mode;
+    const track = !isDaily && !isWeekly ? g.currentTrack ?? undefined : undefined;
+    try { await g.startShowcase(seed, mode, label, { vertical, n, speed, track }); }
+    catch (e) { this.toast('Replay unavailable', (e as Error).message); if (g.state !== 'menu') await this.quitToMenu(); }
+  }
+  async leaveShowcase() {
+    this.game.exitShowcase();
+    await this.quitToMenu();
+  }
+
+  // ------------------------------------------------------------------ track records
+  /** Record holder line under the track name. */
+  private showRecord(r: { name: string; time: number; id: string } | null) {
+    const el = $('hudRec');
+    const mine = r && r.id === store.profile.id;
+    el.innerHTML = r ? `<svg class="i" aria-hidden="true"><use href="#i-trophy"/></svg><b>${fmtTime(r.time)}</b><span>${esc(r.name)}${mine ? ' (you)' : ''}</span>` : '<svg class="i" aria-hidden="true"><use href="#i-trophy"/></svg><span>No record yet</span>';
+    el.classList.toggle('mine', !!mine);
+  }
+
+  /** Friendly name for a leaderboard key. */
+  private trackName(seed: string) {
+    const base = seed.replace(/^drift:/, '').replace(/:(muscle|buggy)$/, '');
+    const cls = /:(muscle|buggy)$/.exec(seed)?.[1];
+    let n = base.startsWith('daily-') ? `Daily #${dailyNumber(base.slice(6))}` : base.startsWith('weekly-') ? 'the Weekly' : base === this.game.seed ? this.game.label : 'a track you raced';
+    if (cls) n += ` (${CAR_CLASSES[cls as CarClass].name})`;
+    return n;
+  }
+
+  /** Every 25 s, ask the server for new records and pop up the ones on tracks this player cares about. */
+  private watchRecords() {
+    let since = 0;
+    const tick = async () => {
+      if (document.hidden) return;
+      const res = await records.since(since);
+      if (!res) return;
+      const first = since === 0;
+      since = res.now;
+      if (first) return; // only records set from now on
+      // several records on one track at once: only the newest matters
+      const latest = new Map<string, RecordEvent>();
+      for (const r of res.records) latest.set(r.seed, r);
+      for (const r of latest.values()) this.onRecord(r);
+    };
+    setInterval(tick, 25000);
+    setTimeout(tick, 4000);
+  }
+
+  private onRecord(r: RecordEvent) {
+    const g = this.game, me = store.profile.id;
+    const today = dailySeed(todayKey());
+    if (r.seed === g.recSeed) { g.record = { name: r.name, time: r.time, id: r.id }; this.showRecord(g.record); }
+    if (g.state === 'menu' && r.seed === today) this.refreshMenu();
+    if (r.id === me) return; // you already saw your own results screen
+    const base = r.seed.replace(/:(muscle|buggy)$/, '');
+    const relevant = r.seed === g.recSeed || base === today || base.startsWith('weekly-') || !!store.record(r.seed);
+    if (!relevant) return;
+    const beatMe = r.prevId === me;
+    this.banner(beatMe ? `${r.name} took your record!` : `New record: ${r.name}`, `${fmtTime(r.time)} on ${this.trackName(r.seed)}${r.prevTime ? ` · ${((r.prevTime - r.time) / 1000).toFixed(3)} s faster` : ''}`, beatMe);
+    if (r.seed === g.recSeed && g.state !== 'racing' && store.settings.ghostTarget === 'wr') void g.loadGhost();
+  }
+
+  /** Big gold pop-up at the top of the screen. */
+  private banner(title: string, sub: string, alert = false) {
+    let el = document.getElementById('recBanner');
+    if (!el) { el = document.createElement('div'); el.id = 'recBanner'; el.className = 'rec-banner'; document.body.appendChild(el); }
+    el.className = 'rec-banner' + (alert ? ' alert' : '');
+    el.innerHTML = `<svg class="i" aria-hidden="true"><use href="#i-trophy"/></svg><div><b>${esc(title)}</b><small>${esc(sub)}</small></div>`;
+    void el.offsetWidth;
+    el.classList.add('show');
+    this.game.audio.ensure(); this.game.audio.checkpoint();
+    clearTimeout(this.bannerTimer);
+    this.bannerTimer = window.setTimeout(() => el!.classList.remove('show'), 6500);
+  }
+  private bannerTimer = 0;
 
   // ------------------------------------------------------------------ modals
   private openModal(title: string, html: string, returnTo: 'menu' | 'pause' | 'results' | null = null) {
@@ -333,7 +421,10 @@ export class UI {
     const isDrift = seed.startsWith('drift:');
     const cls = seed.match(/:(muscle|buggy)$/)?.[1];
     const title = (isDrift ? 'Drift scores' : 'Leaderboard') + ' · ' + (isDaily ? `#${dailyNumber(base.slice(6))}` : base.startsWith('weekly-') ? 'Weekly ' + base.slice(12) : g.label || base) + (cls ? ` · ${CAR_CLASSES[cls as CarClass].name}` : '');
-    this.openModal(title, `<div class="tabs" id="boardTabs"><button class="on" data-bt="all">Global</button><button data-bt="friends">Friends</button><button data-bt="clubs">Clubs</button></div><div id="boardList"><div class="note">Loading…</div></div>`);
+    const canReplay = !isDrift && !cls && (isDaily || base.startsWith('weekly-') || base === g.seed);
+    this.openModal(title, `${canReplay ? '<button class="btn primary sc-open" id="boardReplay"><svg class="i" aria-hidden="true"><use href="#i-play"/></svg>Watch the top 100 replay</button>' : ''}<div class="tabs" id="boardTabs"><button class="on" data-bt="all">Global</button><button data-bt="friends">Friends</button><button data-bt="clubs">Clubs</button></div><div id="boardList"><div class="note">Loading…</div></div>`);
+    const rb = document.getElementById('boardReplay');
+    if (rb) rb.onclick = () => { this.closeModal(); $('results').classList.add('hidden'); $('pause').classList.add('hidden'); g.setPaused(false); void this.openShowcase(base, false); };
     type Row = { id: string; name: string; club?: string; value: number; rank: number; hasGhost?: boolean; supporter?: boolean };
     let rows: Row[] = [], online = false;
     if (isDrift) { const r = await hub.scores(seed); online = r.online; rows = r.entries.map((e, i) => ({ id: e.id, name: e.name, club: e.club, supporter: e.supporter, value: e.score, rank: e.rank ?? i + 1, hasGhost: false })); }
@@ -620,9 +711,10 @@ export class UI {
   // ------------------------------------------------------------------ garage
   private renderGarage() {
     const p = store.profile, look = p.look;
+    const swatch = (k: string, c: number, on: boolean, h = 0) => `<div class="gitem ${on ? 'on' : ''}" data-k="${k}" data-v="${c}" data-ok="true"><div class="swatch" style="${h ? `height:${h}px;` : ''}background:#${c.toString(16).padStart(6, '0')}"></div></div>`;
     const body = $('garageBody');
     const reqName = (id?: string) => ACHIEVEMENTS.find(a => a.id === id)?.name ?? '';
-    const items = <T extends string>(list: Item<T>[], cur: T, key: 'body' | 'wheels' | 'trail' | 'accessory' | 'stripe' | 'sticker') => list.map(it => {
+    const items = <T extends string>(list: Item<T>[], cur: T, key: 'body' | 'wheels' | 'trail' | 'accessory' | 'stripe' | 'sticker' | 'finish' | 'rimStyle') => list.map(it => {
       const ok = isUnlocked(it.req);
       return `<div class="gitem ${it.id === cur ? 'on' : ''} ${ok ? '' : 'locked'}" data-k="${key}" data-v="${it.id}" data-ok="${ok}">${ok ? '' : ''}${it.name}${ok ? '' : `<small>Unlock: ${reqLabel(it.req, reqName)}</small>`}</div>`;
     }).join('');
@@ -632,25 +724,44 @@ export class UI {
         return `<div class="gitem class-card ${p.carClass === c ? 'on' : ''} ${ok ? '' : 'locked'}" data-k="carClass" data-v="${c}" data-ok="${ok}">${ok ? '' : ''}${CAR_CLASSES[c].name}<small>${CAR_CLASSES[c].desc}${ok ? '' : ' · Unlock: ' + reqLabel(CLASS_REQ[c], reqName)}</small></div>`;
       }).join(''); break;
       case 'livery': body.innerHTML = `<div class="label" style="grid-column:span 2">Stripes</div>` + items(STRIPES, look.stripe ?? 'none', 'stripe')
-        + `<div class="label" style="grid-column:span 2">Stripe colour</div>` + PAINTS.map(c => `<div class="gitem ${c === look.color2 ? 'on' : ''}" data-k="color2" data-v="${c}" data-ok="true"><div class="swatch" style="height:26px;background:#${c.toString(16).padStart(6, '0')}"></div></div>`).join('')
+        + `<div class="label" style="grid-column:span 2">Stripe colour</div><div class="swatch-grid">` + PAINTS.map(c => swatch('color2', c, c === look.color2)).join('') + '</div>'
         + `<div class="label" style="grid-column:span 2">Sticker</div>` + items(STICKERS, look.sticker ?? 'none', 'sticker')
         + `<div class="field" style="grid-column:span 2">Door number (blank for none)<input type="text" id="gNumber" maxlength="2" value="${(look.number ?? -1) >= 0 ? look.number : ''}" /></div>`; break;
       case 'body': body.innerHTML = items([...BODIES, ...SHOP_CARS.filter(c => ownsCar(c.id)).map(c => ({ id: c.id, name: c.name }))], look.body, 'body'); break;
-      case 'wheels': body.innerHTML = items(WHEELS, look.wheels, 'wheels'); break;
+      case 'wheels': {
+        const shopBody = !!shopCar(look.body);
+        const hidden = shopCar(look.body)?.wheels?.hidden;
+        body.innerHTML = (shopBody ? (hidden ? '<div class="note" style="grid-column:span 2">This car has no visible wheels.</div>' : `<div class="label" style="grid-column:span 2">Rim design</div>` + items(RIM_STYLES, look.rimStyle ?? 'default', 'rimStyle')) : items(WHEELS, look.wheels, 'wheels'))
+          + (hidden ? '' : `<div class="label" style="grid-column:span 2">Rim colour</div><div class="swatch-grid"><div class="gitem ${look.rimColor == null ? 'on' : ''}" data-k="rimColor" data-v="" data-ok="true">Stock</div>` + RIM_COLORS.map(c => swatch('rimColor', c, look.rimColor === c)).join('') + '</div>');
+        break;
+      }
       case 'trail': body.innerHTML = items(TRAILS, look.trail, 'trail'); break;
-      case 'accessory': body.innerHTML = items(ACCESSORIES, look.accessory, 'accessory'); break;
-      case 'paint': body.innerHTML = PAINTS.map(c => `<div class="gitem ${c === look.paint ? 'on' : ''}" data-k="paint" data-v="${c}" data-ok="true"><div class="swatch" style="background:#${c.toString(16).padStart(6, '0')}"></div></div>`).join(''); break;
+      case 'accessory': {
+        const glowOk = isUnlocked(GLOW_REQ);
+        body.innerHTML = `<div class="label" style="grid-column:span 2">Underglow${glowOk ? '' : ` <small class="muted">· ${reqLabel(GLOW_REQ, reqName)}</small>`}</div><div class="swatch-grid"><div class="gitem ${!look.glow ? 'on' : ''}" data-k="glow" data-v="" data-ok="true">Off</div>`
+          + GLOWS.map(c => `<div class="gitem ${look.glow === c ? 'on' : ''} ${glowOk ? '' : 'locked'}" data-k="glow" data-v="${c}" data-ok="${glowOk}"><div class="swatch glow" style="height:26px;background:#${c.toString(16).padStart(6, '0')};box-shadow:0 0 12px #${c.toString(16).padStart(6, '0')}"></div></div>`).join('') + '</div>'
+          + (shopCar(look.body) ? '' : `<div class="label" style="grid-column:span 2">Roof & bumper extras</div>` + items(ACCESSORIES, look.accessory, 'accessory'));
+        break;
+      }
+      case 'paint': body.innerHTML = `<div class="label" style="grid-column:span 2">Finish</div>` + items(FINISHES, look.finish ?? 'gloss', 'finish')
+        + `<div class="label" style="grid-column:span 2">Colour</div><div class="swatch-grid">` + PAINTS.map(c => swatch('paint', c, c === look.paint)).join('') + '</div>'
+        + `<label class="field custom-colour" style="grid-column:span 2">Any colour<input type="color" id="gPaint" value="#${look.paint.toString(16).padStart(6, '0')}" /></label>`
+        + (shopCar(look.body) && !shopCar(look.body)!.paintable ? '<div class="note" style="grid-column:span 2">This car has its own paint job — colour applies to paintable cars.</div>' : ''); break;
       case 'achievements': body.innerHTML = ACHIEVEMENTS.map(a => `<div class="gitem ach ${p.achievements[a.id] ? 'on' : 'locked'}"><i class="medal ${p.achievements[a.id] ? 'm3' : 'm0'}"></i><div>${a.name}<small>${a.desc}</small></div></div>`).join(''); break;
     }
     body.querySelectorAll<HTMLElement>('[data-k]').forEach(el => el.onclick = () => {
       if (el.dataset.ok !== 'true') { this.toast('Locked', 'Earn the award to unlock this item'); return; }
       const k = el.dataset.k!, v = el.dataset.v!;
       if (k === 'carClass') { p.carClass = v as CarClass; store.saveProfile(); this.game.phys?.setClass(p.carClass); this.game.audio.setClass(p.carClass); this.toast(`${CAR_CLASSES[p.carClass].name} selected`, 'Records and leaderboards are kept separately for each class'); this.renderGarage(); return; }
-      if (k === 'paint' || k === 'color2') (look as any)[k] = +v; else (look as any)[k] = v;
+      if (['paint', 'color2', 'rimColor', 'glow'].includes(k)) { if (v === '') delete (look as any)[k]; else (look as any)[k] = +v; }
+      else if ((k === 'rimStyle' && v === 'default') || (k === 'finish' && v === 'gloss')) delete (look as any)[k];
+      else (look as any)[k] = v;
       store.saveProfile();
       this.game.rebuildCar();
       this.renderGarage();
     });
+    const pick = document.getElementById('gPaint') as HTMLInputElement | null;
+    if (pick) { pick.oninput = () => { look.paint = parseInt(pick.value.slice(1), 16); this.game.rebuildCar(); }; pick.onchange = () => { store.saveProfile(); this.renderGarage(); }; }
     const num = document.getElementById('gNumber') as HTMLInputElement | null;
     if (num) num.onchange = () => { const n = parseInt(num.value, 10); look.number = Number.isFinite(n) ? Math.max(0, Math.min(99, n)) : -1; store.saveProfile(); this.game.rebuildCar(); };
     $('garageNote').textContent = `Level ${levelOf(p.xp)} · ${p.xp} XP — cosmetics never change handling. Car classes drive differently and race on their own leaderboards.`;
@@ -845,7 +956,7 @@ export class UI {
     $('resBadge').classList.toggle('hidden', !info.newPB);
     $('resPB').textContent = fmtTime(info.pb);
     $('resRank').textContent = info.submitted && info.rank ? `#${info.rank} of ${info.total}` : g.mode === 'practice' ? 'practice' : '—';
-    $('resWR').textContent = fmtTime(info.wr);
+    $('resWR').innerHTML = info.wr != null ? `${fmtTime(info.wr)}${info.wrName ? ` <small class="by">${esc(info.wrName)}</small>` : ''}` : '—';
     const gap = info.wr != null ? info.time - info.wr : null;
     $('resGap').textContent = gap == null ? '—' : gap <= 0 ? 'RECORD!' : '+' + (gap / 1000).toFixed(3) + 's';
     // drift runs show points instead of times
@@ -940,7 +1051,8 @@ export class UI {
       // centre messages
       let html = '';
       if (g.state === 'ready') {
-        html = `<div class="start-card"><h3>Drive to start</h3><div class="keys"><span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>drive</span><span><kbd>Space</kbd>drift</span><span><kbd>Shift</kbd>boost</span><span><kbd>J</kbd>jump</span><span><kbd>R</kbd>recover</span><span><kbd>F</kbd>restart</span><span><kbd>C</kbd>camera</span></div></div>`;
+        const rec = g.hasRecords ? (g.record ? `<div class="start-rec">Track record <b>${fmtTime(g.record.time)}</b> by <b>${esc(g.record.name)}</b></div>` : '<div class="start-rec">No record yet — set the first time!</div>') : '';
+        html = `<div class="start-card"><h3>Drive to start</h3>${rec}<div class="keys"><span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>drive</span><span><kbd>Space</kbd>drift</span><span><kbd>Shift</kbd>boost</span><span><kbd>J</kbd>jump</span><span><kbd>R</kbd>recover</span><span><kbd>F</kbd>restart</span><span><kbd>C</kbd>camera</span></div></div>`;
       } else if (g.state === 'countdown') {
         const remain = Math.ceil((g.countdownAt - performance.now()) / 1000);
         html = `<div class="big">${remain > 0 ? remain : 'GO!'}</div>`;

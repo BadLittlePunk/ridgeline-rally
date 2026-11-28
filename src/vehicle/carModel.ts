@@ -1,7 +1,7 @@
 // Original low-poly compact car model: a small boxy 80s-style hatchback and variants.
 // All bodies share identical physics; only looks differ.
 import * as THREE from 'three';
-import { shopCar, ShopBody, WheelLook, MatOpts, buildWheel, fuse } from './shopCars';
+import { shopCar, ShopBody, WheelLook, MatOpts, buildWheel, fuse, RimStyle } from './shopCars';
 
 export type StandardBody = 'hatch' | 'wagon' | 'pickup' | 'van' | 'coupe';
 export type BodyKind = StandardBody | ShopBody;
@@ -10,6 +10,11 @@ export type WheelStyle = 'classic' | 'sport' | 'offroad' | 'steelie';
 export type Accessory = 'none' | 'roofrack' | 'spoiler' | 'roofbox' | 'flag' | 'bullbar' | 'lightbar';
 export type Stripe = 'none' | 'side' | 'racing' | 'twotone';
 export type Sticker = 'none' | 'star' | 'flame' | 'bolt' | 'heart';
+export type Finish = 'gloss' | 'metallic' | 'matte' | 'pearl' | 'chrome';
+const FINISH: Record<Finish, MatOpts> = {
+  gloss: { metal: 0.25, rough: 0.28, coat: 1 }, metallic: { metal: 0.7, rough: 0.3, coat: 1 }, matte: { metal: 0.05, rough: 0.9 },
+  pearl: { metal: 0.4, rough: 0.2, coat: 1 }, chrome: { metal: 1, rough: 0.07 },
+};
 
 export interface CarLook {
   body: BodyKind;
@@ -21,6 +26,10 @@ export interface CarLook {
   color2?: number;
   number?: number;      // door number 0-99, -1 for none
   sticker?: Sticker;
+  finish?: Finish;      // paint finish
+  rimStyle?: RimStyle;  // shop cars: wheel design
+  rimColor?: number;    // rim colour (any car)
+  glow?: number;        // underglow colour, 0 / undefined = none
 }
 
 export const DEFAULT_LOOK: CarLook = { body: 'hatch', paint: 0xf2b632, wheels: 'classic', accessory: 'none', trail: 'none', stripe: 'none', color2: 0xf4f1e8, number: -1, sticker: 'none' };
@@ -94,7 +103,9 @@ export function buildCar(given: Partial<CarLook> | undefined, opts: { ghost?: bo
     return m;
   };
   const paintColor = opts.ghost ? (opts.ghostColor ?? 0xffffff) : look.paint;
-  const paint: THREE.Material = shop ? real(paintColor, { metal: 0.25, rough: 0.28, coat: 1 }) : M(paintColor);
+  const fin: Finish = (look.finish && FINISH[look.finish]) ? look.finish : 'gloss';
+  const paint: THREE.Material = shop ? real(paintColor, FINISH[fin]) : fin !== 'gloss' && !opts.ghost ? real(paintColor, { ...FINISH[fin], flat: true }) : M(paintColor);
+  if (fin === 'pearl' && (paint as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial) { (paint as THREE.MeshPhysicalMaterial).iridescence = 0.9; (paint as THREE.MeshPhysicalMaterial).iridescenceIOR = 1.6; }
   const paintDark = M(new THREE.Color(look.paint).multiplyScalar(0.8).getHex());
   const glass = M(0x23262d);
   const chrome = M(0xc9ccd2);
@@ -253,7 +264,7 @@ export function buildCar(given: Partial<CarLook> | undefined, opts: { ghost?: bo
   }
 
   // wheels
-  const wl: WheelLook = shop?.wheels ?? {};
+  const wl: WheelLook = shop ? { ...(shop.wheels ?? {}), ...(look.rimStyle ? { rim: look.rimStyle } : {}), ...(look.rimColor != null ? { rimColor: look.rimColor } : {}) } : {};
   const wheels: THREE.Group[] = [], spinners: THREE.Group[] = [], wheelLift: number[] = [];
   const r = look.wheels === 'offroad' ? WHEEL_RADIUS * 1.08 : WHEEL_RADIUS;
   const tyreW = look.wheels === 'offroad' ? 0.34 : 0.26;
@@ -279,7 +290,7 @@ export function buildCar(given: Partial<CarLook> | undefined, opts: { ghost?: bo
     tyre.castShadow = true;
     spin.add(tyre);
     const sd = x > 0 ? 1 : -1;
-    const rimMat = look.wheels === 'sport' ? M(0x2c2f36) : look.wheels === 'steelie' ? M(0xe0e2e6) : chrome;
+    const rimMat = look.rimColor != null ? M(look.rimColor) : look.wheels === 'sport' ? M(0x2c2f36) : look.wheels === 'steelie' ? M(0xe0e2e6) : chrome;
     const rim = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.6, r * 0.6, 0.04, look.wheels === 'classic' ? 10 : 6), rimMat);
     rim.rotation.z = Math.PI / 2; rim.position.x = sd * (tyreW / 2 + 0.005);
     spin.add(rim);
@@ -296,6 +307,20 @@ export function buildCar(given: Partial<CarLook> | undefined, opts: { ghost?: bo
     }
     root.add(pivot);
     wheels.push(pivot); spinners.push(spin);
+  }
+
+  // neon underglow: a soft additive pool of light on the ground under the car
+  if (look.glow && !opts.ghost) {
+    const c = document.createElement('canvas'); c.width = c.height = 64;
+    const g = c.getContext('2d')!, gr = g.createRadialGradient(32, 32, 4, 32, 32, 32);
+    gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.55, 'rgba(255,255,255,0.45)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
+    const gm = new THREE.MeshBasicMaterial({ color: look.glow, map: new THREE.CanvasTexture(c), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false });
+    allMats.push(gm);
+    const pool = new THREE.Mesh(new THREE.PlaneGeometry(2.7, 5.4), gm);
+    pool.rotation.x = -Math.PI / 2; pool.position.y = -0.46; pool.renderOrder = 2;
+    root.add(pool);
+    anims.push(t => { gm.opacity = 0.8 + 0.2 * Math.sin(t * 2.6); });
   }
 
   if (opts.ghost) {
