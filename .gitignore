@@ -4,3 +4,4 @@ server/data
 dist-crazygames
 crazygames/*.zip
 crazygames/*.mp4
+crazygames/video/frames
