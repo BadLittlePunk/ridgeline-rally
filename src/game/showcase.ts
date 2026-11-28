@@ -25,7 +25,7 @@ interface Racer {
 const fmt = (ms: number) => { const s = Math.max(0, ms) / 1000; return `${Math.floor(s / 60)}:${(s % 60).toFixed(3).padStart(6, '0')}`; };
 const esc = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 
-export interface ShowcaseOptions { title: string; vertical: boolean; speed: number }
+export interface ShowcaseOptions { title: string; vertical: boolean; speed: number; /** camera distance multiplier (1 = default) */ zoom?: number }
 
 export class Showcase {
   t = 0;
@@ -71,6 +71,7 @@ export class Showcase {
       const mat = new THREE.MeshLambertMaterial({ color: 0xffffff });
       this.tokens = new THREE.InstancedMesh(geo, mat, rest);
       this.tokens.castShadow = true;
+      this.tokens.frustumCulled = false; // the cars spread far from the mesh's origin; never cull the whole crowd
       const c = new THREE.Color();
       for (let i = 0; i < rest; i++) { c.setHSL(0.08 + 0.5 * (i / Math.max(1, rest - 1)), 0.75, 0.55); this.tokens.setColorAt(i, c); }
       scene.add(this.tokens);
@@ -126,8 +127,9 @@ export class Showcase {
     const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(lead.quat).setY(0);
     if (fwd.lengthSq() > 0.01) { fwd.normalize(); if (!this.camInit) this.camDir.copy(fwd); this.camDir.lerp(fwd, 1 - Math.exp(-1.6 * dt)).normalize(); }
     const finished = lead.done;
-    const h = (this.opts.vertical ? 44 : 34) + (finished ? Math.min(30, (this.t - lead.run.time / 1000) * 6) : 0);
-    const back = this.opts.vertical ? 20 : 26;
+    const z = this.opts.zoom ?? 1;
+    const h = (this.opts.vertical ? 44 : 34) * z + (finished ? Math.min(30, (this.t - lead.run.time / 1000) * 6) : 0);
+    const back = (this.opts.vertical ? 20 : 26) * z;
     const want = lead.pos.clone().addScaledVector(this.camDir, -back); want.y = lead.pos.y + h;
     const look = lead.pos.clone().addScaledVector(this.camDir, this.opts.vertical ? 3 : 18);
     if (!this.camInit) { this.camPos.copy(want); this.camLook.copy(look); this.camInit = true; }
