@@ -47,7 +47,14 @@ export const TUNING = {
   comDrop: 0.32,           // tyre force application lifted toward CoM (anti-roll)
 };
 
-export type Tuning = typeof TUNING & { offroadGrip?: number };
+export type Tuning = typeof TUNING & {
+  /** off-road tyres: minimum grip on dirt, grass, sand, mud, snow and rock */
+  offroadGrip?: number;
+  /** low road tyres: grip multiplier off tarmac (e.g. 0.8 for slicks) */
+  roadTyres?: number;
+  /** how much loose surfaces slow the car (1 = normal, lower = rides over sand and mud) */
+  roughDrag?: number;
+};
 
 /** Every car has six stats from 1 to 10; they decide how it drives. */
 export interface CarStats { speed: number; accel: number; boost: number; grip: number; handling: number; drift: number }
@@ -55,15 +62,15 @@ export const STAT_NAMES: [keyof CarStats, string][] = [['speed', 'Speed'], ['acc
 
 /** Turn a car's stats (plus any special traits, e.g. long-travel suspension) into physics tuning. */
 export function tuningFor(s: CarStats, extra: Partial<Tuning> = {}): Tuning {
-  const top = 26 + 1.5 * s.speed;                       // 27.5 .. 41 m/s (99 .. 148 km/h)
+  const top = 29 + 1.0 * s.speed;                       // 30 .. 39 m/s (108 .. 140 km/h)
   return {
     ...TUNING,
     topSpeed: top,
-    maxAccel: 5.2 + 0.6 * s.accel,                       // 5.8 .. 11.2 m/s^2
-    boostTop: top + 5 + 1.2 * s.boost,
-    boostAccel: 4 + 0.75 * s.boost,
-    latAccel: 9 + 0.6 * s.grip,                          // cornering limit
-    baseMu: 1.05 + 0.04 * s.grip,
+    maxAccel: 6 + 0.45 * s.accel,                        // 6.45 .. 10.5 m/s^2
+    boostTop: top + 4 + 0.8 * s.boost,
+    boostAccel: 4.5 + 0.5 * s.boost,
+    latAccel: 9 + 0.75 * s.grip,                         // cornering limit
+    baseMu: 1.0 + 0.05 * s.grip,
     sideGrip: (3.0 + 0.32 * s.grip) * (1.18 - 0.035 * s.drift),
     yawResponse: 3.6 + 0.5 * s.handling,                 // how quickly it turns in
     steerRate: 2.6 + 0.3 * s.handling,
@@ -276,8 +283,9 @@ export class VehiclePhysics {
       const sp = SURFACES[gh.surface];
       const wg = this.world.weatherGrip;
       let gripHere = sp.grip * (gh.surface === 'asphalt' ? wg : (1 + wg) / 2);
+      if (T.roadTyres && gh.surface !== 'asphalt') gripHere *= T.roadTyres;
       if (T.offroadGrip && gh.surface !== 'asphalt' && gh.surface !== 'ice') gripHere = Math.max(gripHere, T.offroadGrip);
-      surfGrip += gripHere; surfDrag += sp.drag;
+      surfGrip += gripHere; surfDrag += sp.drag * (gh.surface !== 'asphalt' ? T.roughDrag ?? 1 : 1);
       if (gh.water || (mount.y - up.y * dist) < this.world.biome.waterLevel + 0.15) this.events.splash = true;
       const n = wh.normal.set(gh.nx, gh.ny, gh.nz);
       const contact = wh.contact.set(mount.x - up.x * dist, mount.y - up.y * dist, mount.z - up.z * dist);

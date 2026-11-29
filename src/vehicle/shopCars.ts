@@ -6,7 +6,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import type { CarStats, Tuning } from './physics';
 
-export type ShopBody = 'pip' | 'dart' | 'haul' | 'kaze' | 'vulcan' | 'rally' | 'trophy' | 'police' | 'gt' | 'formula' | 'apex'
+export type ShopBody = 'pip' | 'dart' | 'roadster' | 'haul' | 'kaze' | 'buggy' | 'vulcan' | 'classic' | 'rally' | 'volt' | 'trophy' | 'touring' | 'police' | 'gt' | 'formula' | 'apex'
   | 'aurora' | 'goldrally' | 'woodie';
 /** Retired novelty cars and what they cost (owners are refunded). */
 export const RETIRED_CARS: Record<string, number> = { icecream: 1500, tractor: 2500, bus: 3000, firetruck: 4000, duck: 5500, shark: 7500, ufo: 9000, pirate: 10000, taxi: 1000, hotrod: 2200, monster: 3500, tank: 6000, rocket: 7000 };
@@ -261,7 +261,7 @@ function pickup(k: Kit, body: THREE.Material, s: Stock) {
 export const SHOP_CARS: ShopCar[] = [
   {
     id: 'pip', name: 'Pip Hatch', price: 0, starter: true, paintable: true, desc: 'Cheerful city hatchback. Easy to drive, happy anywhere, slow on the straights.', wheels: { out: 0.03, rim: 'multi', rimColor: 0xc4c8ce },
-    stats: { speed: 4, accel: 4, boost: 3, grip: 5, handling: 5, drift: 4 }, sound: 'small', kind: 'City hatch',
+    stats: { speed: 4, accel: 4, boost: 4, grip: 5, handling: 6, drift: 4 }, sound: 'small', kind: 'City hatch',
     build: k => {
       const t = tools(k), s = stock(k);
       const h = hatchShell(k, k.paint, s, { w: 0.83, front: 1.98, rear: -1.72, belt: 0.52, roof: 1.2, nose: 0.3 });
@@ -271,7 +271,7 @@ export const SHOP_CARS: ShopCar[] = [
   },
   {
     id: 'dart', name: 'Dart GTI', price: 900, paintable: true, desc: 'Hot hatch with a turbo four: quick off the line and darty in the bends.', wheels: { front: 1.06, rear: 1.06, out: 0.08, width: 1.2, rim: 'multi', rimColor: 0x24272c },
-    stats: { speed: 5, accel: 6, boost: 4, grip: 6, handling: 7, drift: 5 }, sound: 'turbo', kind: 'Hot hatch',
+    stats: { speed: 5, accel: 5, boost: 4, grip: 6, handling: 6, drift: 3 }, sound: 'turbo', kind: 'Hot hatch',
     build: k => {
       const t = tools(k), s = stock(k), red = k.mat(0xd81f26, { rough: 0.3 }), carbon = k.mat(0x16181b, { metal: 0.35, rough: 0.32, coat: 0.6 });
       const h = hatchShell(k, k.paint, s, { w: 0.86, front: 2.02, rear: -1.76, belt: 0.5, roof: 1.12, nose: 0.27, doors: 3 });
@@ -287,15 +287,44 @@ export const SHOP_CARS: ShopCar[] = [
   },
   {
     id: 'haul', name: 'Haul Pickup', price: 1200, paintable: true, desc: 'Full-size crew-cab pickup: heavy, boosty, loves gravel and slides wide.', wheels: { front: 1.12, rear: 1.12, out: 0.1, width: 1.25, rim: 'five', rimColor: 0x2a2c30 },
-    stats: { speed: 4, accel: 5, boost: 6, grip: 5, handling: 3, drift: 6 }, tune: { offroadGrip: 0.8, mass: 1450, springK: 32000, restLength: 0.48 }, sound: 'truck', kind: 'Pickup',
+    stats: { speed: 4, accel: 4, boost: 7, grip: 4, handling: 4, drift: 6 }, tune: { offroadGrip: 0.8, roughDrag: 0.6, mass: 1450, springK: 32000, restLength: 0.48 }, sound: 'truck', kind: 'Pickup',
     build: k => {
       const s = stock(k);
       pickup(k, k.paint, s);
     },
   },
   {
-    id: 'kaze', name: 'Kaze S', price: 1800, paintable: true, desc: '90s turbo coupe built for sliding: riveted over-fenders, tall wing, carbon lip.', wheels: { out: 0.14, width: 1.25, rim: 'deep', rimColor: 0xd9dde2 },
-    stats: { speed: 6, accel: 6, boost: 5, grip: 4, handling: 7, drift: 10 }, sound: 'turbo', kind: 'Drift coupe',
+    id: 'roadster', name: 'Breeze Roadster', price: 1500, paintable: true, desc: 'Featherweight open two-seater: carves corners like nothing else, but slow and fussy off the tarmac.', wheels: { out: 0.05, width: 1.1, rim: 'five', rimColor: 0xc4c8ce },
+    stats: { speed: 4, accel: 5, boost: 3, grip: 7, handling: 8, drift: 2 }, tune: { mass: 900, roadTyres: 0.85 }, sound: 'small', kind: 'Roadster',
+    build: k => {
+      const t = tools(k), s = stock(k), w = 0.82, seat = k.mat(0x2a1c16, { rough: 0.7 });
+      t.loft([
+        { z: -1.86, w: w * 0.84, lo: -0.12, hi: 0.36, n: 4 }, { z: -1.72, w: w * 0.97, lo: -0.26, hi: 0.44, n: 4.6, top: 0.94 }, { z: -0.9, w, lo: -0.28, hi: 0.47, n: 5, top: 0.92 },
+        { z: 0.3, w, lo: -0.28, hi: 0.44, n: 5, top: 0.92 }, { z: 1.25, w: w * 0.98, lo: -0.27, hi: 0.38, n: 4.6, top: 0.92 }, { z: 1.8, w: w * 0.9, lo: -0.24, hi: 0.26, n: 4 },
+        { z: 1.98, w: w * 0.72, lo: -0.16, hi: 0.14, n: 3.2 },
+      ], k.paint, 48);
+      // open cockpit: dark tub, two seats, roll hoops, windscreen frame
+      t.loft([{ z: -0.95, w: 0.66, lo: 0.2, hi: 0.47, n: 5 }, { z: -0.1, w: 0.68, lo: 0.2, hi: 0.47, n: 5 }, { z: 0.25, w: 0.6, lo: 0.24, hi: 0.45, n: 4.6 }], k.mat(0x111214, { rough: 0.8 }), 32);
+      t.both(d => {
+        t.box(0.44, 0.08, 0.5, seat, d * 0.32, 0.36, -0.42); t.box(0.44, 0.5, 0.1, seat, d * 0.32, 0.62, -0.7, -0.2);
+        t.put(new THREE.Mesh(new THREE.TorusGeometry(0.2, 0.03, 8, 16, Math.PI), s.chrome), d * 0.32, 0.72, -0.86, 0, Math.PI / 2, 0).rotation.set(0, Math.PI / 2, 0);
+        strut(k, s.chrome, [d * 0.62, 0.46, 0.42], [d * 0.56, 0.86, 0.14], 0.035, 0.035);
+        t.box(0.16, 0.09, 0.08, k.paint, d * (w + 0.03), 0.52, 0.36);
+        t.cyl(0.13, 0.13, 0.09, s.trim, d * 0.55, 0.3, 1.74, Math.PI / 2 - 0.3); t.cyl(0.11, 0.11, 0.02, s.lens, d * 0.55, 0.31, 1.79, Math.PI / 2 - 0.3);
+        t.box(0.24, 0.07, 0.05, k.brake, d * 0.52, 0.32, -1.86, 0, d * -0.2);
+        t.box(0.04, 0.06, 1.8, s.trim, d * (w - 0.012), -0.24, 0.0);
+        for (const z of [0.25]) t.box(0.006, 0.5, 0.012, s.trim, d * (w - 0.004), 0.12, z);
+      });
+      t.box(1.14, 0.38, 0.03, s.glass, 0, 0.66, 0.2, -0.45); t.box(1.18, 0.04, 0.05, s.chrome, 0, 0.84, 0.12, -0.45);
+      t.box(0.5, 0.12, 0.04, s.trim, 0, -0.04, 1.96); t.cyl(0.04, 0.045, 0.12, s.chrome, 0.35, -0.22, -1.86, Math.PI / 2); t.cyl(0.04, 0.045, 0.12, s.chrome, -0.35, -0.22, -1.86, Math.PI / 2);
+      t.loft([{ z: -1.6, w: 0.3, lo: 0.44, hi: 0.46 }, { z: -1.1, w: 0.34, lo: 0.47, hi: 0.53 }, { z: -0.95, w: 0.3, lo: 0.47, hi: 0.5 }], k.accent, 20); // headrest fairing
+      plate(k, 1.99, -0.06); plate(k, -1.88, 0.1);
+      arches(k, k.paint, w + 0.006);
+    },
+  },
+  {
+    id: 'kaze', name: 'Kaze S', price: 1800, paintable: true, desc: '90s turbo coupe built for sliding: the best drift car, at the cost of grip.', wheels: { out: 0.14, width: 1.25, rim: 'deep', rimColor: 0xd9dde2 },
+    stats: { speed: 5, accel: 5, boost: 4, grip: 3, handling: 4, drift: 10 }, sound: 'turbo', kind: 'Drift coupe',
     build: k => {
       const t = tools(k), s = stock(k), carbon = k.mat(0x1c1e22, { metal: 0.35, rough: 0.35, coat: 0.6 }), red = k.mat(0xd81f26, { rough: 0.3 });
       saloon(k, k.paint, s, { wide: 0.02 });
@@ -317,8 +346,35 @@ export const SHOP_CARS: ShopCar[] = [
     },
   },
   {
+    id: 'buggy', name: 'Dune Buggy', price: 2000, paintable: true, desc: 'Tube-frame buggy on long-travel shocks: unstoppable on sand, dirt and snow, nervous on fast tarmac.', wheels: { front: 1.08, rear: 1.2, out: 0.22, width: 1.35, rim: 'lug', rimColor: 0x2a2c30 },
+    stats: { speed: 4, accel: 7, boost: 5, grip: 6, handling: 7, drift: 2 }, tune: { mass: 820, offroadGrip: 0.95, roughDrag: 0.45, springK: 25000, damperC: 2500, restLength: 0.56, airTorque: 4.8, jumpVel: 7.4, roadTyres: 0.95 }, sound: 'truck', kind: 'Buggy',
+    build: k => {
+      const t = tools(k), s = stock(k), tube = k.mat(0x1d1f23, { metal: 0.6, rough: 0.4 }), seat = k.mat(0x1a1b1e, { rough: 0.8 }), led = k.mat(0xfff6dc, { rough: 0.1, glow: 1.2 });
+      // small fibreglass tub
+      t.loft([{ z: -1.2, w: 0.6, lo: -0.1, hi: 0.3, n: 4 }, { z: -0.2, w: 0.66, lo: -0.16, hi: 0.36, n: 4.6 }, { z: 0.9, w: 0.6, lo: -0.12, hi: 0.32, n: 4.4 }, { z: 1.7, w: 0.42, lo: 0.0, hi: 0.26, n: 3.6 }, { z: 1.95, w: 0.3, lo: 0.06, hi: 0.18, n: 3 }], k.paint, 36);
+      t.both(d => {
+        t.box(0.42, 0.08, 0.5, seat, d * 0.28, 0.36, -0.4); t.box(0.42, 0.55, 0.1, seat, d * 0.28, 0.66, -0.68, -0.2);
+        // roll cage
+        strut(k, tube, [d * 0.58, 0.3, 0.55], [d * 0.48, 1.25, -0.05]); strut(k, tube, [d * 0.6, 0.3, -0.85], [d * 0.48, 1.25, -0.75]);
+        strut(k, tube, [d * 0.48, 1.25, -0.05], [d * 0.48, 1.25, -0.75]); strut(k, tube, [d * 0.6, 0.3, -0.85], [d * 0.55, 0.2, -1.75]);
+        strut(k, tube, [d * 0.48, 1.25, -0.75], [d * 0.5, 0.45, -1.7]); strut(k, tube, [d * 0.58, 0.3, 0.55], [d * 0.45, 0.2, 1.75]);
+        strut(k, tube, [d * 0.45, 0.2, 1.75], [d * 0.62, 0.0, 1.2], 0.05, 0.05); strut(k, tube, [d * 0.55, 0.2, -1.75], [d * 0.68, 0.0, -1.2], 0.05, 0.05); // suspension arms
+        t.cyl(0.06, 0.06, 0.6, s.chrome, d * 0.62, 0.3, 1.0, -0.45); t.cyl(0.06, 0.06, 0.6, s.chrome, d * 0.64, 0.35, -1.05, 0.45); // shocks
+        t.box(0.12, 0.2, 0.05, k.brake, d * 0.42, 0.3, -1.78);
+      });
+      strut(k, tube, [0.48, 1.25, -0.05], [-0.48, 1.25, -0.05]); strut(k, tube, [0.48, 1.25, -0.75], [-0.48, 1.25, -0.75]);
+      // rear engine, exhausts, roof lights, front bumper
+      t.box(0.7, 0.36, 0.5, k.mat(0x3a3d42, { metal: 0.7, rough: 0.4 }), 0, 0.28, -1.35); t.box(0.5, 0.14, 0.34, s.steel, 0, 0.52, -1.35);
+      t.cyl(0.05, 0.05, 0.5, s.chrome, 0.22, 0.4, -1.75, Math.PI / 2 - 0.3); t.cyl(0.05, 0.05, 0.5, s.chrome, -0.22, 0.4, -1.75, Math.PI / 2 - 0.3);
+      t.box(0.9, 0.1, 0.12, tube, 0, 1.32, -0.05); for (let i = 0; i < 4; i++) t.box(0.18, 0.08, 0.02, led, -0.3 + i * 0.2, 1.32, 0.02);
+      strut(k, tube, [0.5, 0.05, 1.98], [-0.5, 0.05, 1.98], 0.06, 0.06);
+      t.both(d => { t.cyl(0.08, 0.08, 0.06, s.trim, d * 0.3, 0.3, 1.9, Math.PI / 2); t.cyl(0.065, 0.065, 0.02, s.lens, d * 0.3, 0.3, 1.94, Math.PI / 2); });
+      t.box(0.5, 0.02, 0.6, k.accent, 0, 0.33, 1.1, -0.1);
+    },
+  },
+  {
     id: 'vulcan', name: 'Vulcan V8', price: 2400, paintable: true, desc: 'Big-block muscle car: savage straight-line speed, lazy steering, endless smoke.', wheels: { front: 1.0, rear: 1.1, out: 0.07, width: 1.3, rim: 'five', rimColor: 0x24272c },
-    stats: { speed: 8, accel: 8, boost: 6, grip: 3, handling: 3, drift: 8 }, tune: { mass: 1350, brakeDecel: 16 }, sound: 'v8', kind: 'Muscle car',
+    stats: { speed: 6, accel: 6, boost: 5, grip: 3, handling: 4, drift: 7 }, tune: { mass: 1350, brakeDecel: 16 }, sound: 'v8', kind: 'Muscle car',
     build: k => {
       const t = tools(k), s = stock(k), w = 0.9;
       // long bonnet, short deck, fastback
@@ -359,8 +415,39 @@ export const SHOP_CARS: ShopCar[] = [
     },
   },
   {
-    id: 'rally', name: 'Stage Rally', price: 3000, paintable: true, desc: 'All-wheel-drive stage car: huge traction on any surface, light pod and carbon wing.', wheels: { out: 0.13, width: 1.15, rim: 'five', rimColor: 0xe9e4d4 },
-    stats: { speed: 6, accel: 8, boost: 6, grip: 8, handling: 8, drift: 6 }, tune: { offroadGrip: 0.85 }, sound: 'turbo', kind: 'Rally car',
+    id: 'classic', name: 'Marina 74', price: 2600, paintable: true, desc: '70s grand tourer: chrome bumpers, vinyl roof and a lazy straight-six that loves a long slide.', wheels: { out: 0.04, rim: 'steel', whitewall: true, rimColor: 0xd9dde2 },
+    stats: { speed: 6, accel: 5, boost: 4, grip: 5, handling: 5, drift: 6 }, tune: { mass: 1250 }, sound: 'v8', kind: 'Classic coupe',
+    build: k => {
+      const t = tools(k), s = stock(k), w = 0.88;
+      t.loft([
+        { z: -2.25, w: w * 0.96, lo: -0.14, hi: 0.44, n: 7 }, { z: -2.12, w, lo: -0.24, hi: 0.5, n: 8, top: 0.97 }, { z: -0.6, w, lo: -0.26, hi: 0.5, n: 8, top: 0.97 },
+        { z: 1.4, w, lo: -0.26, hi: 0.48, n: 8, top: 0.97 }, { z: 2.18, w: w * 0.99, lo: -0.24, hi: 0.44, n: 7.5 }, { z: 2.28, w: w * 0.95, lo: -0.16, hi: 0.38, n: 6 },
+      ], k.paint, 48);
+      t.loft([
+        { z: -1.25, w: 0.7, lo: 0.47, hi: 0.52, n: 5 }, { z: -1.05, w: 0.76, lo: 0.47, hi: 0.92, n: 6, top: 0.84 }, { z: -0.45, w: 0.78, lo: 0.47, hi: 1.02, n: 6.5, top: 0.83 },
+        { z: 0.2, w: 0.78, lo: 0.47, hi: 1.01, n: 6.5, top: 0.83 }, { z: 0.62, w: 0.74, lo: 0.47, hi: 0.6, n: 5.5, top: 0.9 }, { z: 0.72, w: 0.7, lo: 0.47, hi: 0.5, n: 5 },
+      ], s.glass, 40);
+      t.loft([{ z: -1.0, w: 0.66, lo: 0.88, hi: 0.94, n: 4 }, { z: -0.8, w: 0.7, lo: 0.98, hi: 1.05, n: 4.6 }, { z: 0.15, w: 0.7, lo: 0.98, hi: 1.05, n: 4.6 }, { z: 0.3, w: 0.66, lo: 0.93, hi: 0.98, n: 4 }], k.accent, 30); // vinyl roof
+      t.both(d => {
+        strut(k, s.chrome, [d * 0.74, 0.5, 0.66], [d * 0.66, 1.0, 0.24], 0.04, 0.05);
+        strut(k, k.paint, [d * 0.76, 0.5, -1.1], [d * 0.67, 1.0, -0.75], 0.05, 0.22);
+        t.box(0.006, 0.6, 0.012, s.trim, d * (w - 0.004), 0.18, 0.78); t.box(0.006, 0.6, 0.012, s.trim, d * (w - 0.004), 0.18, -0.85);
+        t.box(0.02, 0.03, 4.3, s.chrome, d * (w + 0.003), 0.3, 0.0); // chrome waist line
+        t.box(0.02, 0.04, 0.16, s.chrome, d * (w + 0.003), 0.4, -0.5);
+        t.cyl(0.05, 0.03, 0.12, s.chrome, d * (w + 0.04), 0.58, 0.55, 0, Math.PI / 2);
+        for (const x of [0.6, 0.38]) { t.cyl(0.09, 0.09, 0.06, s.chrome, d * x, 0.24, 2.29, Math.PI / 2); t.cyl(0.075, 0.075, 0.02, s.lens, d * x, 0.24, 2.32, Math.PI / 2); }
+        t.box(0.36, 0.13, 0.04, k.brake, d * 0.55, 0.3, -2.27);
+        t.cyl(0.045, 0.05, 0.14, s.chrome, d * 0.45, -0.22, -2.25, Math.PI / 2);
+      });
+      t.box(1.0, 0.18, 0.04, s.trim, 0, 0.24, 2.3); for (let i = 0; i < 4; i++) t.box(0.98, 0.012, 0.02, s.chrome, 0, 0.17 + i * 0.045, 2.32);
+      t.box(1.86, 0.12, 0.14, s.chrome, 0, -0.08, 2.33); t.box(1.86, 0.12, 0.14, s.chrome, 0, -0.06, -2.3); // chrome bumpers
+      plate(k, 2.41, -0.08); plate(k, -2.38, 0.12);
+      arches(k, k.paint, w + 0.006);
+    },
+  },
+  {
+    id: 'rally', name: 'Stage Rally', price: 3000, paintable: true, desc: 'All-wheel-drive stage car: grips on every surface and launches hard out of hairpins.', wheels: { out: 0.13, width: 1.15, rim: 'five', rimColor: 0xe9e4d4 },
+    stats: { speed: 5, accel: 7, boost: 5, grip: 7, handling: 6, drift: 2 }, tune: { offroadGrip: 0.95, roughDrag: 0.6 }, sound: 'turbo', kind: 'Rally car',
     build: k => {
       const t = tools(k), s = stock(k), carbon = k.mat(0x1c1e22, { metal: 0.35, rough: 0.35, coat: 0.6 });
       saloon(k, k.paint, s, { hatch: true });
@@ -374,8 +461,21 @@ export const SHOP_CARS: ShopCar[] = [
     },
   },
   {
+    id: 'volt', name: 'Volt EV', price: 3200, paintable: true, desc: 'Electric saloon: instant, silent launches out of every corner, but a small boost battery and modest top speed.', wheels: { out: 0.04, width: 1.1, rim: 'multi', rimColor: 0x3a3f46 },
+    stats: { speed: 5, accel: 10, boost: 3, grip: 6, handling: 6, drift: 2 }, tune: { mass: 1500, roadTyres: 0.9 }, sound: 'race', kind: 'Electric',
+    build: k => {
+      const t = tools(k), s = stock(k), led = k.mat(0xeaf6ff, { rough: 0.1, glow: 1, coat: 1 }), black = k.mat(0x0d0f12, { metal: 0.3, rough: 0.2, coat: 1 });
+      saloon(k, k.paint, s);
+      // smooth grille-less nose, full-width light bars, glass roof, aero covers
+      t.box(1.2, 0.2, 0.06, k.paint, 0, 0.12, 2.1); t.box(1.5, 0.025, 0.04, led, 0, 0.32, 2.07);
+      t.box(1.5, 0.03, 0.04, k.brake, 0, 0.42, -2.09);
+      t.loft([{ z: -0.9, w: 0.6, lo: 1.03, hi: 1.12, n: 3.4 }, { z: -0.4, w: 0.62, lo: 1.06, hi: 1.16, n: 3.6 }, { z: 0.05, w: 0.6, lo: 1.03, hi: 1.12, n: 3.4 }], black, 28);
+      t.box(1.1, 0.06, 0.08, black, 0, -0.12, 2.1); t.box(0.04, 0.012, 0.6, k.accent, 0, 0.53, 1.4);
+    },
+  },
+  {
     id: 'trophy', name: 'Dune Trophy', price: 3600, paintable: true, desc: 'Long-travel desert truck: soaks up jumps, grips off-road and flies further.', wheels: { front: 1.22, rear: 1.22, width: 1.4, out: 0.24, rim: 'lug', rimColor: 0x2a2c30 },
-    stats: { speed: 6, accel: 7, boost: 8, grip: 6, handling: 4, drift: 6 }, tune: { offroadGrip: 0.95, springK: 27000, damperC: 2700, restLength: 0.55, airTorque: 4.6, jumpVel: 7.4, mass: 1350 }, sound: 'truck', kind: 'Trophy truck',
+    stats: { speed: 6, accel: 5, boost: 8, grip: 5, handling: 3, drift: 5 }, tune: { offroadGrip: 0.92, roughDrag: 0.5, springK: 27000, damperC: 2700, restLength: 0.55, airTorque: 4.6, jumpVel: 7.4, mass: 1350 }, sound: 'truck', kind: 'Trophy truck',
     build: k => {
       const t = tools(k), s = stock(k), tube = k.mat(0x1d1f23, { metal: 0.6, rough: 0.4 }), led = k.mat(0xfff6dc, { rough: 0.1, glow: 1.2, coat: 1 });
       // fibreglass nose, cab and bed sides, sitting high on the long-travel suspension
@@ -409,8 +509,22 @@ export const SHOP_CARS: ShopCar[] = [
     },
   },
   {
-    id: 'police', name: 'Interceptor', price: 4500, paintable: false, desc: 'Pursuit saloon with a tuned V8, big boost and flashing light bar.', wheels: { out: 0.05, rim: 'steel', rimColor: 0x2a2c30 },
-    stats: { speed: 8, accel: 7, boost: 9, grip: 6, handling: 6, drift: 4 }, sound: 'v8', kind: 'Pursuit car',
+    id: 'touring', name: 'Touring Coupe', price: 4000, paintable: true, desc: 'Wide-arch circuit racer on slick tyres: superb grip and turn-in on tarmac, lost on loose surfaces.', wheels: { out: 0.15, width: 1.3, rim: 'multi', rimColor: 0x16181b },
+    stats: { speed: 6, accel: 6, boost: 4, grip: 8, handling: 7, drift: 1 }, tune: { roadTyres: 0.68, downforce: 3.0 }, sound: 'race', kind: 'Touring car',
+    build: k => {
+      const t = tools(k), s = stock(k), carbon = k.mat(0x16181b, { metal: 0.35, rough: 0.32, coat: 0.6 });
+      saloon(k, k.paint, s, { wide: 0.03 });
+      for (const z of [FRONT, REAR]) t.both(d => { const a = t.loft([{ z: z - 0.66, w: 0.04, lo: -0.04, hi: 0.24 }, { z: z - 0.36, w: 0.16, lo: -0.06, hi: 0.44 }, { z, w: 0.19, lo: 0.1, hi: 0.48 }, { z: z + 0.36, w: 0.16, lo: -0.06, hi: 0.44 }, { z: z + 0.66, w: 0.04, lo: -0.04, hi: 0.24 }], k.paint, 22); a.position.x = d * 0.88; });
+      arches(k, carbon, 1.05, 0.44, [FRONT, REAR], 0.02);
+      t.box(1.84, 0.035, 0.3, carbon, 0, -0.28, 2.06); t.both(d => { t.box(0.26, 0.02, 0.14, carbon, d * 0.8, -0.04, 2.0, 0, 0, d * -0.3); t.box(0.06, 0.08, 1.6, carbon, d * 1.04, -0.24, 0.0); });
+      t.box(1.8, 0.04, 0.34, carbon, 0, 1.08, -1.9, 0.08); t.both(d => { t.box(0.03, 0.26, 0.4, carbon, d * 0.9, 1.06, -1.9); t.box(0.05, 0.34, 0.07, carbon, d * 0.4, 0.84, -1.86, -0.2); });
+      t.both(d => { t.box(0.02, 0.2, 2.0, k.accent, d * 0.885, 0.2, -0.1); t.cyl(0.24, 0.24, 0.012, s.white, d * 0.89, 0.3, -0.3, 0, Math.PI / 2); });
+      t.box(0.2, 0.06, 0.25, carbon, 0, 1.15, 0.05); t.box(0.06, 0.06, 0.1, k.mat(0xd81f26, { rough: 0.3 }), 0.45, -0.2, 2.14);
+    },
+  },
+  {
+    id: 'police', name: 'Interceptor', price: 4500, paintable: false, desc: 'Pursuit saloon with a tuned V8 and the biggest boost tank, but a handful in the bends.', wheels: { out: 0.05, rim: 'steel', rimColor: 0x2a2c30 },
+    stats: { speed: 7, accel: 6, boost: 8, grip: 4, handling: 4, drift: 2 }, tune: { mass: 1400 }, sound: 'v8', kind: 'Pursuit car',
     build: k => {
       const t = tools(k), s = stock(k);
       saloon(k, k.mat(0x0e1116, { metal: 0.2, rough: 0.25, coat: 1 }), s);
@@ -423,8 +537,8 @@ export const SHOP_CARS: ShopCar[] = [
     },
   },
   {
-    id: 'gt', name: 'Vanta GT', price: 6000, paintable: true, desc: 'Mid-engine supercar: brutal pace, sharp turn-in, glued to the road.', wheels: { front: 1.04, rear: 1.1, out: 0.1, width: 1.3, rim: 'multi', rimColor: 0x24272c },
-    stats: { speed: 9, accel: 8, boost: 7, grip: 8, handling: 7, drift: 5 }, sound: 'race', kind: 'Supercar',
+    id: 'gt', name: 'Vanta GT', price: 6000, paintable: true, desc: 'Mid-engine supercar: huge straight-line pace on tarmac, low road tyres struggle on dirt and snow.', wheels: { front: 1.04, rear: 1.1, out: 0.1, width: 1.3, rim: 'multi', rimColor: 0x24272c },
+    stats: { speed: 8, accel: 7, boost: 4, grip: 7, handling: 6, drift: 1 }, tune: { roadTyres: 0.7 }, sound: 'race', kind: 'Supercar',
     build: k => {
       const t = tools(k), s = stock(k), carbon = k.mat(0x16181b, { metal: 0.35, rough: 0.32, coat: 0.6 }), led = k.mat(0xeaf6ff, { rough: 0.1, glow: 0.9, coat: 1 });
       t.loft([
@@ -455,8 +569,8 @@ export const SHOP_CARS: ShopCar[] = [
     },
   },
   {
-    id: 'formula', name: 'Open Wheeler', price: 8000, paintable: true, desc: 'Single-seat race car: unreal grip and steering, but it hates to slide.', wheels: { front: 1.0, rear: 1.06, width: 1.75, out: 0.16, rim: 'slick', rimColor: 0x15171a },
-    stats: { speed: 8, accel: 9, boost: 6, grip: 10, handling: 10, drift: 1 }, tune: { mass: 820 }, sound: 'race', kind: 'Race car',
+    id: 'formula', name: 'Open Wheeler', price: 8000, paintable: true, desc: 'Single-seater on slicks: ferocious grip on tarmac, almost undriveable on loose surfaces.', wheels: { front: 1.0, rear: 1.06, width: 1.75, out: 0.16, rim: 'slick', rimColor: 0x15171a },
+    stats: { speed: 7, accel: 7, boost: 3, grip: 8, handling: 7, drift: 1 }, tune: { mass: 820, roadTyres: 0.6 }, sound: 'race', kind: 'Race car',
     build: k => {
       const t = tools(k), s = stock(k), carbon = k.mat(0x15171a, { metal: 0.4, rough: 0.35, coat: 0.6 });
       t.loft([{ z: -1.95, w: 0.16, lo: -0.2, hi: 0.06, n: 3 }, { z: -1.3, w: 0.26, lo: -0.28, hi: 0.4, n: 3 }, { z: -0.6, w: 0.34, lo: -0.3, hi: 0.5, n: 3.2 }, { z: 0.1, w: 0.34, lo: -0.3, hi: 0.3, n: 3.6 }, { z: 0.9, w: 0.27, lo: -0.26, hi: 0.22, n: 3.4 }, { z: 1.7, w: 0.19, lo: -0.24, hi: 0.06, n: 3 }, { z: 2.25, w: 0.13, lo: -0.24, hi: -0.1, n: 2.6 }], k.paint, 36);
@@ -473,8 +587,8 @@ export const SHOP_CARS: ShopCar[] = [
     },
   },
   {
-    id: 'apex', name: 'Apex R', price: 10000, paintable: true, desc: 'Track-only hypercar: the fastest, hardest-launching, biggest-boost car on the mountain.', wheels: { front: 1.04, rear: 1.12, out: 0.12, width: 1.4, rim: 'multi', rimColor: 0x16181b },
-    stats: { speed: 10, accel: 10, boost: 9, grip: 9, handling: 8, drift: 5 }, tune: { downforce: 3.2 }, sound: 'race', kind: 'Hypercar',
+    id: 'apex', name: 'Apex R', price: 10000, paintable: true, desc: 'Track-only hypercar: unmatched top speed, but twitchy, heavy steering and hopeless off the tarmac.', wheels: { front: 1.04, rear: 1.12, out: 0.12, width: 1.4, rim: 'multi', rimColor: 0x16181b },
+    stats: { speed: 9, accel: 7, boost: 6, grip: 5, handling: 4, drift: 1 }, tune: { downforce: 3.0, roadTyres: 0.68 }, sound: 'race', kind: 'Hypercar',
     build: k => {
       const t = tools(k), s = stock(k), carbon = k.mat(0x15171a, { metal: 0.4, rough: 0.3, coat: 0.7 }), led = k.mat(0xeaf6ff, { rough: 0.1, glow: 1, coat: 1 });
       t.loft([
@@ -507,7 +621,7 @@ export const SHOP_CARS: ShopCar[] = [
   },
   {
     id: 'aurora', name: 'Aurora GT', price: 0, supporter: true, paintable: true, desc: 'Low coupe with colour-shifting underglow. Supporter thank-you: drives like the Dart GTI.', wheels: { out: 0.06, width: 1.25, rim: 'multi', rimColor: 0x1c1e22 },
-    stats: { speed: 5, accel: 6, boost: 4, grip: 6, handling: 7, drift: 5 }, sound: 'turbo', kind: 'Supporter car',
+    stats: { speed: 5, accel: 5, boost: 4, grip: 6, handling: 6, drift: 3 }, sound: 'turbo', kind: 'Supporter car',
     build: k => {
       const t = tools(k), s = stock(k), carbon = k.mat(0x15171a, { metal: 0.4, rough: 0.3, coat: 0.7 });
       t.loft([{ z: -2.15, w: 0.8, lo: -0.06, hi: 0.42, n: 5 }, { z: -2.0, w: 0.9, lo: -0.24, hi: 0.5, n: 5 }, { z: -1.1, w: 0.94, lo: -0.28, hi: 0.52, n: 4.6, top: 0.9 }, { z: 0.2, w: 0.92, lo: -0.28, hi: 0.4, n: 4.4, top: 0.9 }, { z: 1.2, w: 0.9, lo: -0.27, hi: 0.26, n: 4, top: 0.92 }, { z: 1.95, w: 0.82, lo: -0.24, hi: 0.08, n: 3.6 }, { z: 2.2, w: 0.68, lo: -0.2, hi: -0.04, n: 3 }], k.paint, 48);
@@ -529,7 +643,7 @@ export const SHOP_CARS: ShopCar[] = [
   },
   {
     id: 'goldrally', name: 'Golden Stage', price: 0, supporter: true, paintable: false, desc: 'The stage rally car in polished gold. Supporter thank-you: drives like the Dart GTI.', wheels: { out: 0.13, width: 1.15, rim: 'five', rimColor: 0xe8c45a },
-    stats: { speed: 5, accel: 6, boost: 4, grip: 6, handling: 7, drift: 5 }, sound: 'turbo', kind: 'Supporter car',
+    stats: { speed: 5, accel: 5, boost: 4, grip: 6, handling: 6, drift: 3 }, sound: 'turbo', kind: 'Supporter car',
     build: k => {
       const gold = k.mat(0xe2b54b, { metal: 1, rough: 0.22 });
       const rally = SHOP_CARS.find(c => c.id === 'rally')!;
@@ -538,7 +652,7 @@ export const SHOP_CARS: ShopCar[] = [
   },
   {
     id: 'woodie', name: 'Surf Woodie', price: 0, supporter: true, paintable: true, desc: 'Classic estate with wood panels and a board. Supporter thank-you: drives like the Pip.', wheels: { out: 0.05, rim: 'steel', whitewall: true, rimColor: 0xd9dde2 },
-    stats: { speed: 4, accel: 4, boost: 3, grip: 5, handling: 5, drift: 4 }, sound: 'small', kind: 'Supporter car',
+    stats: { speed: 4, accel: 4, boost: 4, grip: 5, handling: 6, drift: 4 }, sound: 'small', kind: 'Supporter car',
     build: k => {
       const t = tools(k), s = stock(k), wood = k.mat(0x9a5f30, { rough: 0.55, coat: 0.6 }), trimWood = k.mat(0xe2c79a, { rough: 0.5, coat: 0.5 });
       t.loft([{ z: -2.1, w: 0.82, lo: -0.18, hi: 0.5, n: 5 }, { z: -1.95, w: 0.88, lo: -0.27, hi: 0.56, n: 5.5 }, { z: 0.9, w: 0.88, lo: -0.27, hi: 0.54, n: 5.5 }, { z: 1.7, w: 0.86, lo: -0.25, hi: 0.44, n: 4.6, top: 0.95 }, { z: 2.08, w: 0.78, lo: -0.18, hi: 0.3, n: 3.8 }], k.paint, 44);
