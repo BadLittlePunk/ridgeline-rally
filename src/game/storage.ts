@@ -1,6 +1,5 @@
 // Local persistence: profile, settings, personal records, achievements and unlocks.
 import { CarLook, DEFAULT_LOOK, BodyKind, WheelStyle, Accessory, Stripe, Sticker, Finish } from '../vehicle/carModel';
-import type { CarClass } from '../vehicle/physics';
 import { levelOf } from './features';
 import { shopCar, ShopBody, RETIRED_CARS, RimStyle } from '../vehicle/shopCars';
 import type { RunData } from './ghost';
@@ -27,7 +26,8 @@ export interface Profile {
   stats: { races: number; finishes: number; dailies: string[]; driftDistance: number; maxAir: number; boosts: number; biomes: string[]; shortcuts: number; crashes: number; multiFinishes: number; ghostsBeaten: number };
   friends: { id: string; name: string }[];
   xp: number;
-  carClass: CarClass;
+  /** retired: cars have their own stats now */
+  carClass?: string;
   club: string;
   medals: Record<string, number>;     // best medal per track (0-4)
   coins: Record<string, number[]>;    // collected coin indices per map
@@ -64,7 +64,7 @@ export const store = {
     id: crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2),
     name: randomName(), look: { ...DEFAULT_LOOK }, achievements: {},
     stats: { races: 0, finishes: 0, dailies: [], driftDistance: 0, maxAir: 0, boosts: 0, biomes: [], shortcuts: 0, crashes: 0, multiFinishes: 0, ghostsBeaten: 0 },
-    friends: [], xp: 0, carClass: 'rally', club: '', medals: {}, coins: {}, tutorialDone: false, bestDrift: 0, weeklies: [], cash: 0, owned: [], supporter: false,
+    friends: [], xp: 0, club: '', medals: {}, coins: {}, tutorialDone: false, bestDrift: 0, weeklies: [], cash: 0, owned: [], supporter: false,
   }),
   saveSettings() { save('settings', this.settings); },
   saveProfile() { save('profile', this.profile); },
@@ -85,7 +85,7 @@ export const store = {
 // ensure stats shape after upgrades
 store.profile.stats = { ...{ races: 0, finishes: 0, dailies: [], driftDistance: 0, maxAir: 0, boosts: 0, biomes: [], shortcuts: 0, crashes: 0, multiFinishes: 0, ghostsBeaten: 0 }, ...store.profile.stats };
 store.profile.friends ??= [];
-store.profile.xp ??= 0; store.profile.carClass ??= 'rally'; store.profile.club ??= ''; store.profile.medals ??= {};
+store.profile.xp ??= 0; delete store.profile.carClass; store.profile.club ??= ''; store.profile.medals ??= {};
 store.profile.coins ??= {}; store.profile.tutorialDone ??= false; store.profile.bestDrift ??= 0; store.profile.weeklies ??= [];
 store.profile.cash ??= 0; store.profile.owned ??= []; store.profile.supporter ??= false;
 store.profile.look = { ...DEFAULT_LOOK, ...store.profile.look };
@@ -99,9 +99,9 @@ store.profile.look = { ...DEFAULT_LOOK, ...store.profile.look };
     p.cash += refund;
     refundNotice = { cars: gone.length, cash: refund };
   }
-  if ((p.look.body as string) in RETIRED_CARS) p.look.body = 'hatch';
+  // the old free bodies (hatch, coupe, wagon, pickup, van) and retired cars become the Pip
+  if (!shopCar(p.look.body) || !ownsCar(p.look.body as ShopBody)) p.look.body = 'pip';
 }
-if (shopCar(store.profile.look.body) && !ownsCar(store.profile.look.body as ShopBody)) store.profile.look.body = 'hatch';
 if (store.profile.look.trail === 'stardust' && !store.profile.supporter) store.profile.look.trail = 'none';
 store.saveProfile();
 
@@ -140,29 +140,16 @@ export function checkAchievements(): Achievement[] {
 
 // ------------------------------------------------------------------ garage items (cosmetic only)
 export interface Item<T> { id: T; name: string; req?: string; }
-export const BODIES: Item<BodyKind>[] = [
-  { id: 'hatch', name: 'Pip Hatch' }, { id: 'coupe', name: 'Dart Coupé', req: 'first_finish' },
-  { id: 'wagon', name: 'Ramble Wagon', req: 'daily_3' }, { id: 'pickup', name: 'Haul Pickup', req: 'drift_500' },
-  { id: 'van', name: 'Bumble Van', req: 'air_2' },
-];
-export const WHEELS: Item<WheelStyle>[] = [
-  { id: 'classic', name: 'Classic Hubcap' }, { id: 'steelie', name: 'Steelies' },
-  { id: 'sport', name: 'Sport Spokes', req: 'shortcut' }, { id: 'offroad', name: 'Trail Grippers', req: 'biomes_4' },
-];
 /** Bought, or a supporter thank-you car while supporting. */
 export function ownsCar(id: ShopBody): boolean {
-  return store.profile.owned.includes(id) || (!!shopCar(id)?.supporter && store.profile.supporter);
+  const car = shopCar(id);
+  return !!car && (!!car.starter || store.profile.owned.includes(id) || (!!car.supporter && store.profile.supporter));
 }
 
 export const TRAILS: Item<CarLook['trail']>[] = [
   { id: 'stardust', name: 'Stardust', req: 'supporter' },
   { id: 'none', name: 'None' }, { id: 'smoke', name: 'Smoke Puff', req: 'drift_500' },
   { id: 'sparkle', name: 'Sparkles', req: 'boost_20' }, { id: 'rainbow', name: 'Rainbow', req: 'ghost' }, { id: 'fire', name: 'Flames', req: 'daily_7' },
-];
-export const ACCESSORIES: Item<Accessory>[] = [
-  { id: 'none', name: 'None' }, { id: 'roofrack', name: 'Roof Rack' }, { id: 'roofbox', name: 'Roof Box' },
-  { id: 'spoiler', name: 'Ducktail Spoiler', req: 'first_finish' }, { id: 'flag', name: 'Antenna Flag', req: 'multi' },
-  { id: 'bullbar', name: 'Bull Bar', req: 'crash_25' }, { id: 'lightbar', name: 'Light Bar', req: 'races_10' },
 ];
 export const PAINTS = [
   0xf2b632, 0xffd23f, 0xef6a4c, 0xe8503a, 0xd8322a, 0x9b1d2a, 0xff8fb1, 0xb85cd6, 0x6b3fd6, 0x2f4fd8, 0x3d9be9, 0x2ec4b6,
@@ -181,13 +168,9 @@ export const RIM_COLORS = [0xc4c8ce, 0xe9e4d4, 0x24272c, 0x50555c, 0xd4a94a, 0x9
 export const GLOWS = [0x2ef2ff, 0xff2ec8, 0x6aff3a, 0xffc42e, 0x7a5cff, 0xff3a3a, 0xffffff];
 export const GLOW_REQ = 'lvl:3';
 
-export const STRIPES: Item<Stripe>[] = [
-  { id: 'none', name: 'None' }, { id: 'side', name: 'Side Stripe' }, { id: 'racing', name: 'Racing Stripes', req: 'lvl:2' }, { id: 'twotone', name: 'Two-Tone', req: 'lvl:4' },
-];
 export const STICKERS: Item<Sticker>[] = [
   { id: 'none', name: 'None' }, { id: 'star', name: 'Star' }, { id: 'flame', name: 'Flame', req: 'lvl:3' }, { id: 'bolt', name: 'Lightning', req: 'lvl:5' }, { id: 'heart', name: 'Heart', req: 'lvl:7' },
 ];
-export const CLASS_REQ: Record<CarClass, string | undefined> = { rally: undefined, muscle: 'lvl:3', buggy: 'lvl:5' };
 
 /** req is an achievement id or 'lvl:N' */
 export const isUnlocked = (req?: string) => !req || (req === 'supporter' ? store.profile.supporter : req.startsWith('lvl:') ? levelOf(store.profile.xp) >= +req.slice(4) : !!store.profile.achievements[req]);

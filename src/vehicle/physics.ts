@@ -47,14 +47,32 @@ export const TUNING = {
   comDrop: 0.32,           // tyre force application lifted toward CoM (anti-roll)
 };
 
-export type CarClass = 'rally' | 'muscle' | 'buggy';
 export type Tuning = typeof TUNING & { offroadGrip?: number };
-/** Car classes change handling; each class races on its own leaderboard so it stays fair. */
-export const CAR_CLASSES: Record<CarClass, { name: string; desc: string; tune: Partial<Tuning> }> = {
-  rally: { name: 'Rally', desc: 'Balanced and nimble. The all-rounder.', tune: {} },
-  muscle: { name: 'Muscle', desc: 'Heavy and fast, loves to go sideways.', tune: { mass: 1250, maxAccel: 8.8, topSpeed: 37, boostTop: 45, latAccel: 11, sideGrip: 3.6, driftSideGrip: 0.85, driftYaw: 2.0, yawResponse: 5.2, brakeDecel: 16 } },
-  buggy: { name: 'Buggy', desc: 'Bouncy long-travel suspension, grips off-road, big air control.', tune: { maxAccel: 8, topSpeed: 30, boostTop: 38, latAccel: 12, sideGrip: 5.2, springK: 26000, damperC: 2600, restLength: 0.55, airTorque: 4.6, jumpVel: 7.2, offroadGrip: 0.85 } },
-};
+
+/** Every car has six stats from 1 to 10; they decide how it drives. */
+export interface CarStats { speed: number; accel: number; boost: number; grip: number; handling: number; drift: number }
+export const STAT_NAMES: [keyof CarStats, string][] = [['speed', 'Speed'], ['accel', 'Acceleration'], ['boost', 'Boost'], ['grip', 'Grip'], ['handling', 'Handling'], ['drift', 'Drift']];
+
+/** Turn a car's stats (plus any special traits, e.g. long-travel suspension) into physics tuning. */
+export function tuningFor(s: CarStats, extra: Partial<Tuning> = {}): Tuning {
+  const top = 26 + 1.5 * s.speed;                       // 27.5 .. 41 m/s (99 .. 148 km/h)
+  return {
+    ...TUNING,
+    topSpeed: top,
+    maxAccel: 5.2 + 0.6 * s.accel,                       // 5.8 .. 11.2 m/s^2
+    boostTop: top + 5 + 1.2 * s.boost,
+    boostAccel: 4 + 0.75 * s.boost,
+    latAccel: 9 + 0.6 * s.grip,                          // cornering limit
+    baseMu: 1.05 + 0.04 * s.grip,
+    sideGrip: (3.0 + 0.32 * s.grip) * (1.18 - 0.035 * s.drift),
+    yawResponse: 3.6 + 0.5 * s.handling,                 // how quickly it turns in
+    steerRate: 2.6 + 0.3 * s.handling,
+    maxSteerHigh: 0.14 + 0.012 * s.handling,
+    driftSideGrip: 1.5 - 0.1 * s.drift,                  // lower = longer, easier slides
+    driftYaw: 1.3 + 0.12 * s.drift,
+    ...extra,
+  };
+}
 
 const _v = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3(), _v4 = new THREE.Vector3();
 const _q = new THREE.Quaternion(), _m3 = new THREE.Matrix3(), _m4 = new THREE.Matrix4();
@@ -99,7 +117,6 @@ export class VehiclePhysics {
   waterTimer = 0;
   events: CarEvents = { landing: 0, impact: 0, padHit: false, checkpointWall: false, splash: false };
   T: Tuning = { ...TUNING };
-  carClass: CarClass = 'rally';
   gear = 1;
   private shiftTimer = 0;
   stats = { driftDistance: 0, maxAir: 0, boosts: 0 };
@@ -115,15 +132,14 @@ export class VehiclePhysics {
     this.invInertiaBody.set(1 / (k * m / 12 * (h * h + l * l)), 1 / (k * 0.9 * m / 12 * (w * w + l * l)), 1 / (k * m / 12 * (w * w + h * h)));
   }
 
-  setClass(c: CarClass) {
-    this.carClass = c;
-    this.T = { ...TUNING, ...CAR_CLASSES[c].tune };
+  /** switch to another car's handling */
+  setTuning(t: Tuning) {
+    this.T = { ...t };
     this.computeInertia();
   }
 
-  constructor(public world: World, public colliders: Colliders, carClass: CarClass = 'rally') {
-    this.T = { ...TUNING, ...CAR_CLASSES[carClass].tune };
-    this.carClass = carClass;
+  constructor(public world: World, public colliders: Colliders, tune: Tuning = TUNING) {
+    this.T = { ...tune };
     this.computeInertia();
     for (let i = 0; i < 4; i++) {
       this.wheels.push({ grounded: false, compression: 0, prevCompression: 0, contact: new THREE.Vector3(), normal: new THREE.Vector3(0, 1, 0), surface: 'asphalt', slip: 0, spin: 0, steer: 0, load: 0 });

@@ -6,11 +6,12 @@ export class GameAudio {
   private skidGain!: GainNode; private windGain!: GainNode; private rumbleGain!: GainNode; private rumbleFilter!: BiquadFilterNode;
   private noiseBuf!: AudioBuffer;
   volume = 0.7;
-  /** engine character per car class */
-  private engBase = 55; private engRange = 120;
-  setClass(c: string) {
-    if (c === 'muscle') { this.engBase = 38; this.engRange = 95; } else if (c === 'buggy') { this.engBase = 70; this.engRange = 150; } else { this.engBase = 55; this.engRange = 120; }
-    if (this.engA) this.engA.type = c === 'muscle' ? 'sawtooth' : c === 'buggy' ? 'square' : 'sawtooth';
+  /** engine character per car */
+  private engBase = 55; private engRange = 120; private engWave: OscillatorType = 'sawtooth';
+  setEngine(kind: 'small' | 'turbo' | 'v8' | 'truck' | 'race') {
+    const p = { small: [62, 110, 'square'], turbo: [55, 135, 'sawtooth'], v8: [36, 95, 'sawtooth'], truck: [42, 85, 'square'], race: [70, 175, 'sawtooth'] }[kind] as [number, number, OscillatorType];
+    [this.engBase, this.engRange, this.engWave] = p;
+    if (this.engA) this.engA.type = this.engWave;
   }
   gear = 1;
   rpm = 0;
@@ -23,7 +24,7 @@ export class GameAudio {
     // engine
     this.engFilter = ctx.createBiquadFilter(); this.engFilter.type = 'lowpass'; this.engFilter.frequency.value = 900; this.engFilter.Q.value = 3;
     this.engGain = ctx.createGain(); this.engGain.gain.value = 0;
-    this.engA = ctx.createOscillator(); this.engA.type = 'sawtooth';
+    this.engA = ctx.createOscillator(); this.engA.type = this.engWave;
     this.engB = ctx.createOscillator(); this.engB.type = 'square';
     const bGain = ctx.createGain(); bGain.gain.value = 0.35;
     this.engA.connect(this.engFilter); this.engB.connect(bGain); bGain.connect(this.engFilter);

@@ -7,7 +7,8 @@ import { World, TrackDef } from '../world/gen';
 import { WorldView } from '../world/view';
 import { BIOMES, BIOME_ORDER, Biome, SURFACES } from '../world/biomes';
 import { RNG, hashString, clamp } from '../world/rng';
-import { VehiclePhysics, EMPTY_INPUT, CarInput, TUNING } from '../vehicle/physics';
+import { VehiclePhysics, EMPTY_INPUT, CarInput, TUNING, tuningFor } from '../vehicle/physics';
+import { shopCar } from '../vehicle/shopCars';
 import { buildCar, CarMeshes, disposeCar, WHEEL_POS, CarLook } from '../vehicle/carModel';
 import { ChaseCamera } from './camera';
 import { Input } from './input';
@@ -202,8 +203,7 @@ export class Game {
   private frameImpact = 0;
   /** leaderboard / records key: drift runs and each car class race on separate boards */
   get recSeed() {
-    const base = this.mode === 'drift' ? 'drift:' + this.seed : this.seed;
-    return store.profile.carClass === 'rally' ? base : base + ':' + store.profile.carClass;
+    return this.mode === 'drift' ? 'drift:' + this.seed : this.seed;
   }
   /** the custom track being driven (mode 'track') */
   currentTrack: TrackDef | null = null;
@@ -297,8 +297,8 @@ export class Game {
     this.scene.fog = new THREE.Fog(view.pal.fog, view.pal.fogNear, view.pal.fogFar);
     this.scene.background = new THREE.Color(view.pal.fog);
     this.scene.environmentIntensity = view.pal.night ? 0.18 : world.weather === 'sunset' ? 0.4 : 0.55;
-    this.phys = new VehiclePhysics(world, view.colliders, store.profile.carClass);
-    this.audio.setClass(store.profile.carClass);
+    this.phys = new VehiclePhysics(world, view.colliders, this.carTuning());
+    this.audio.setEngine(this.carSpec().sound);
     this.coinsGot = new Set(store.profile.coins[seed] ?? []);
     view.coinMeshes.forEach((m, i) => (m.visible = !this.coinsGot.has(i)));
     this.chase = new ChaseCamera(this.camera, world);
@@ -347,12 +347,21 @@ export class Game {
     if (this.replay) { this.replay.car.dispose(this.scene); this.replay = null; }
   }
 
+  /** the car being driven right now (a shop test drive, or the player's own) */
+  carSpec() { return shopCar(this.mode === 'testdrive' && this.testLook ? this.testLook.body : store.profile.look.body) ?? shopCar('pip')!; }
+  carTuning() { const c = this.carSpec(); return tuningFor(c.stats, c.tune); }
+
   /** preview: show a look (e.g. in the shop) without wearing it */
   rebuildCar(preview?: CarLook) {
     if (this.car) { this.scene.remove(this.car.root); disposeCar(this.car); }
     this.car = buildCar(preview ?? ((this.mode === 'testdrive' && this.testLook) || store.profile.look));
     this.scene.add(this.car.root);
-    if (!preview) this.mp.send({ t: 'look', look: store.profile.look, name: store.profile.name });
+    if (!preview) {
+      this.mp.send({ t: 'look', look: store.profile.look, name: store.profile.name });
+      // a different car drives differently
+      this.phys?.setTuning(this.carTuning());
+      this.audio.setEngine(this.carSpec().sound);
+    }
   }
 
   async loadGhost() {

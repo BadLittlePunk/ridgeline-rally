@@ -336,3 +336,33 @@ small.by { font-size: 0.72em; opacity: 0.8; font-weight: 600; margin-left: 4px; 
 .swatch-grid { grid-column: span 2; display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
 .swatch-grid .gitem { padding: 4px; min-height: 0; display: flex; align-items: center; justify-content: center; font-size: 12px; }
 .swatch-grid .swatch { width: 100%; height: 24px !important; border-radius: 6px; }
+
+/* car stats */
+.car-card { padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r-s); background: var(--s2); }
+.car-title { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.car-title b { font: italic 700 24px/1 var(--cond); }
+.car-title small { color: var(--dim); font-size: 13px; text-align: right; }
+.stat-bars { display: flex; flex-direction: column; gap: 6px; }
+.stat { display: grid; grid-template-columns: 96px 1fr 22px 30px; align-items: center; gap: 8px; font-size: 13px; }
+.stat span { color: var(--dim); font-weight: 600; }
+.stat b { font: 700 16px var(--cond); text-align: right; font-variant-numeric: tabular-nums; }
+.stat em { font-style: normal; font: 700 14px var(--cond); }
+.stat em.up { color: var(--go); } .stat em.down { color: #ff7a66; }
+.stat .bar { position: relative; height: 10px; border-radius: 5px; background: rgba(255,255,255,0.08); overflow: hidden; }
+.stat .bar i { position: absolute; top: 0; bottom: 0; left: 0; border-radius: 5px; }
+.stat .bar i.val { background: linear-gradient(90deg, #ffb21f, var(--sun)); }
+.stat .bar i.was { background: rgba(255,122,102,0.45); }
+.stat .bar i.gain { background: var(--go); border-radius: 0 5px 5px 0; }
+.shop-stats { padding: 12px 2px 2px; border-top: 1px solid var(--line); margin-top: 6px; }
+.sitem { position: relative; }
+.shop-list { grid-auto-rows: max-content; }
+.sitem .tier { position: absolute; left: 1px; bottom: 1px; height: 3px; border-radius: 0 0 0 6px; max-width: calc(100% - 2px); background: linear-gradient(90deg, var(--go), var(--sun)); opacity: 0.85; }
+.car-pick small { color: var(--dim); }
+
+.shop-panel .shop-list { min-height: 210px; flex: 1 1 210px; }
+.shop-panel { overflow-y: auto; }
+.shop-stats { flex: none; padding: 10px 2px 4px; }
+.shop-stats .stat-bars { gap: 4px; }
+.shop-stats .car-title b { font-size: 20px; }
+.car-title small .up { color: var(--go); } .car-title small .down { color: #ff7a66; }
+.sitem { padding: 8px 12px 10px; }

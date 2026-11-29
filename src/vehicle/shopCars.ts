@@ -4,16 +4,19 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import type { CarStats, Tuning } from './physics';
 
-export type ShopBody = 'rally' | 'taxi' | 'police' | 'hotrod' | 'kaze' | 'gt' | 'trophy' | 'monster'
-  | 'formula' | 'tank' | 'rocket' | 'aurora' | 'goldrally' | 'woodie';
+export type ShopBody = 'pip' | 'dart' | 'haul' | 'kaze' | 'vulcan' | 'rally' | 'trophy' | 'police' | 'gt' | 'formula' | 'apex'
+  | 'aurora' | 'goldrally' | 'woodie';
 /** Retired novelty cars and what they cost (owners are refunded). */
-export const RETIRED_CARS: Record<string, number> = { icecream: 1500, tractor: 2500, bus: 3000, firetruck: 4000, duck: 5500, shark: 7500, ufo: 9000, pirate: 10000 };
+export const RETIRED_CARS: Record<string, number> = { icecream: 1500, tractor: 2500, bus: 3000, firetruck: 4000, duck: 5500, shark: 7500, ufo: 9000, pirate: 10000, taxi: 1000, hotrod: 2200, monster: 3500, tank: 6000, rocket: 7000 };
 
 /** Tools handed to each builder. Front is +z, left is +x, up is +y; the ground sits at y = -0.485. */
 export interface Kit {
   body: THREE.Group;
   paint: THREE.Material;
+  /** second colour (the player's accent / stripe colour) */
+  accent: THREE.Material;
   brake: THREE.Material;
   mat: (color: number, o?: MatOpts) => THREE.MeshStandardMaterial;
   /** register a per-frame animation (seconds) */
@@ -23,7 +26,21 @@ export interface MatOpts { metal?: number; rough?: number; glow?: number; coat?:
 
 export type RimStyle = 'five' | 'multi' | 'steel' | 'lug' | 'slick' | 'deep';
 export interface WheelLook { hidden?: boolean; front?: number; rear?: number; width?: number; out?: number; rim?: RimStyle; rimColor?: number; whitewall?: boolean }
-export interface ShopCar { id: ShopBody; name: string; price: number; desc: string; paintable: boolean; wheels?: WheelLook; build: (k: Kit) => void; /** thank-you car for supporters (not for sale) */ supporter?: boolean }
+export type EngineSound = 'small' | 'turbo' | 'v8' | 'truck' | 'race';
+export interface ShopCar {
+  id: ShopBody; name: string; price: number; desc: string; paintable: boolean; wheels?: WheelLook; build: (k: Kit) => void;
+  /** how it drives (1-10 each) */
+  stats: CarStats;
+  /** special traits on top of the stats (suspension travel, off-road tyres, weight) */
+  tune?: Partial<Tuning>;
+  sound: EngineSound;
+  /** short type label shown in the shop */
+  kind: string;
+  /** the free car everyone starts with */
+  starter?: boolean;
+  /** thank-you car for supporters (not for sale) */
+  supporter?: boolean;
+}
 
 const GROUND = -0.485, AXLE = -0.125, FRONT = 1.22, REAR = -1.18;
 
@@ -143,62 +160,142 @@ function saloon(k: Kit, body: THREE.Material, s: Stock, o: { wide?: number; hatc
   arches(k, body, w + 0.005);
 }
 
+
+/** Point-to-point bar (pillars, tubes): a rounded box from a to b. */
+function strut(k: Kit, m: THREE.Material, a: [number, number, number], b: [number, number, number], w = 0.06, d = 0.08) {
+  const t = tools(k), dir = new THREE.Vector3(b[0] - a[0], b[1] - a[1], b[2] - a[2]), L = dir.length();
+  const mesh = t.put(new THREE.Mesh(new RoundedBoxGeometry(w, L, d, 1, Math.min(w, d) * 0.3), m), (a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2);
+  mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+  return mesh;
+}
+
+interface Shell { w?: number; front?: number; rear?: number; belt?: number; roof?: number; nose?: number; doors?: 3 | 5; screen?: number; hatch?: number; trim?: THREE.Material; tail?: number }
+/** Modern hatchback shell: lofted body, glasshouse, roof, pillars, shut lines, lights, bumpers and plates. Returns key points for extras. */
+function hatchShell(k: Kit, body: THREE.Material, s: Stock, o: Shell = {}) {
+  const t = tools(k), w = o.w ?? 0.84, F = o.front ?? 2.0, R = o.rear ?? -1.8, belt = o.belt ?? 0.5, roof = o.roof ?? 1.17, nose = o.nose ?? 0.27;
+  const scr = o.screen ?? 1.02, hz = o.hatch ?? R + 0.24, trim = o.trim ?? s.trim, tail = o.tail ?? belt + 0.02;
+  // lower body: rounded tub with a gentle shoulder line
+  t.loft([
+    { z: R, w: w * 0.86, lo: -0.14, hi: tail - 0.06, n: 4 }, { z: R + 0.12, w: w * 0.97, lo: -0.27, hi: tail, n: 4.8, top: 0.96 },
+    { z: -0.9, w, lo: -0.29, hi: belt + 0.04, n: 5.2, top: 0.95 }, { z: 0.5, w, lo: -0.29, hi: belt + 0.02, n: 5.2, top: 0.95 },
+    { z: 1.25, w: w * 0.99, lo: -0.28, hi: belt - 0.04, n: 4.8, top: 0.93 }, { z: F - 0.36, w: w * 0.95, lo: -0.27, hi: nose + 0.12, n: 4.2, top: 0.92 },
+    { z: F - 0.07, w: w * 0.86, lo: -0.22, hi: nose, n: 3.6 }, { z: F, w: w * 0.72, lo: -0.13, hi: nose - 0.09, n: 3 },
+  ], body, 48);
+  // glasshouse: steep hatch, raked screen
+  t.loft([
+    { z: hz - 0.08, w: w * 0.74, lo: belt - 0.03, hi: belt + 0.06, n: 4 }, { z: hz, w: w * 0.8, lo: belt - 0.03, hi: roof - 0.12, n: 5, top: 0.8 },
+    { z: hz + 0.28, w: w * 0.86, lo: belt - 0.03, hi: roof - 0.01, n: 5.6, top: 0.79 }, { z: (hz + scr) / 2, w: w * 0.88, lo: belt - 0.03, hi: roof, n: 5.6, top: 0.79 },
+    { z: scr - 0.55, w: w * 0.86, lo: belt - 0.03, hi: roof - 0.08, n: 5.2, top: 0.8 }, { z: scr, w: w * 0.8, lo: belt - 0.03, hi: belt + 0.09, n: 4.4, top: 0.9 },
+    { z: scr + 0.1, w: w * 0.74, lo: belt - 0.03, hi: belt + 0.01, n: 4 },
+  ], s.glass, 44);
+  // roof skin
+  t.loft([
+    { z: hz + 0.16, w: w * 0.66, lo: roof - 0.14, hi: roof - 0.07, n: 3 }, { z: hz + 0.34, w: w * 0.71, lo: roof - 0.05, hi: roof + 0.035, n: 3.4 },
+    { z: scr - 0.62, w: w * 0.71, lo: roof - 0.06, hi: roof + 0.025, n: 3.4 }, { z: scr - 0.48, w: w * 0.66, lo: roof - 0.12, hi: roof - 0.05, n: 3 },
+  ], body, 30);
+  const px = (y: number) => w * (0.8 + 0.06 * (roof - y) / (roof - belt));
+  t.both(d => {
+    strut(k, body, [d * px(belt + 0.05), belt + 0.05, scr], [d * w * 0.69, roof - 0.04, scr - 0.55], 0.05, 0.09);             // A pillar
+    strut(k, body, [d * px(belt + 0.04), belt + 0.04, hz + 0.02], [d * w * 0.69, roof - 0.05, hz + 0.32], 0.06, 0.24);        // C pillar
+    if ((o.doors ?? 5) === 5) strut(k, trim, [d * px(belt), belt, -0.32], [d * w * 0.7, roof - 0.04, -0.36], 0.05, 0.07);      // B pillar
+    const gaps = (o.doors ?? 5) === 5 ? [scr - 0.1, -0.32, hz + 0.55] : [scr - 0.1, -0.55];
+    for (const z of gaps) t.box(0.006, 0.6, 0.012, trim, d * (w - 0.004), 0.17, z);
+    t.box(0.025, 0.035, 0.15, s.chrome, d * (w + 0.002), belt - 0.1, (o.doors ?? 5) === 5 ? 0.2 : -0.2);
+    if ((o.doors ?? 5) === 5) t.box(0.025, 0.035, 0.15, s.chrome, d * (w + 0.002), belt - 0.1, hz + 0.75);
+    t.box(0.17, 0.11, 0.09, body, d * (w + 0.05), belt + 0.13, scr - 0.08); t.box(0.14, 0.085, 0.01, s.chrome, d * (w + 0.05), belt + 0.13, scr - 0.13); // mirror
+    t.box(0.04, 0.07, 2.1, trim, d * (w - 0.012), -0.24, -0.1); // sill
+    // headlight: dark housing + lens + LED strip
+    t.box(0.42, 0.13, 0.12, trim, d * w * 0.6, nose - 0.01, F - 0.12, -0.15, d * 0.32);
+    t.box(0.38, 0.1, 0.06, s.lens, d * w * 0.6, nose - 0.01, F - 0.08, -0.15, d * 0.32);
+    t.box(0.3, 0.018, 0.04, k.mat(0xeaf6ff, { glow: 0.8, rough: 0.1 }), d * w * 0.6, nose - 0.075, F - 0.06, -0.15, d * 0.32);
+    t.box(0.12, 0.05, 0.05, s.amber, d * w * 0.84, -0.06, F - 0.14, 0, d * 0.45);
+    // tail light wrapping the corner
+    t.box(0.32, 0.12, 0.07, k.brake, d * w * 0.7, tail - 0.09, R + 0.03, 0, d * -0.3);
+    t.box(0.12, 0.3, 0.07, k.brake, d * w * 0.9, tail - 0.18, R + 0.14, 0, d * -0.9);
+  });
+  // grille, intake, bumpers, plates, wiper, exhaust
+  t.box(w * 0.7, 0.07, 0.04, s.chrome, 0, nose - 0.04, F - 0.03);
+  t.box(w * 1.0, 0.16, 0.06, trim, 0, -0.07, F - 0.08); for (let i = 0; i < 3; i++) t.box(w * 0.9, 0.012, 0.02, s.steel, 0, -0.11 + i * 0.04, F - 0.05);
+  t.box(w * 2.04, 0.1, 0.1, trim, 0, -0.22, F - 0.2); t.box(w * 2.0, 0.12, 0.1, trim, 0, -0.18, R + 0.06);
+  plate(k, F + 0.01, 0.08); plate(k, R - 0.01, tail - 0.32);
+  t.box(0.36, 0.015, 0.02, s.trim, 0.08, roof - 0.2, hz + 0.04, 0.4);
+  t.cyl(0.04, 0.045, 0.12, s.chrome, w * 0.5, -0.24, R + 0.03, Math.PI / 2);
+  return { w, F, R, belt, roof, nose, scr, hz, tail };
+}
+
+/** Pickup truck with crew cab and open bed. */
+function pickup(k: Kit, body: THREE.Material, s: Stock) {
+  const t = tools(k), w = 0.9, F = 2.25, R = -2.5, belt = 0.72, roof = 1.42;
+  const trim = s.trim, bedZ0 = -0.62;
+  t.loft([{ z: bedZ0 + 0.05, w: w * 0.98, lo: -0.18, hi: belt + 0.02, n: 6 }, { z: 1.0, w, lo: -0.18, hi: belt + 0.04, n: 6, top: 0.97 }, { z: 1.85, w: w * 0.99, lo: -0.18, hi: belt - 0.02, n: 5.6, top: 0.96 }, { z: F - 0.05, w: w * 0.95, lo: -0.16, hi: belt - 0.08, n: 5 }, { z: F, w: w * 0.86, lo: -0.12, hi: belt - 0.14, n: 4 }], body, 44);
+  // cab glass and roof
+  t.loft([{ z: bedZ0 + 0.12, w: w * 0.84, lo: belt - 0.02, hi: roof - 0.05, n: 6, top: 0.86 }, { z: 0.2, w: w * 0.86, lo: belt - 0.02, hi: roof, n: 6, top: 0.86 }, { z: 0.72, w: w * 0.85, lo: belt - 0.02, hi: roof - 0.06, n: 6, top: 0.87 }, { z: 1.12, w: w * 0.8, lo: belt - 0.02, hi: belt + 0.1, n: 5, top: 0.9 }, { z: 1.2, w: w * 0.76, lo: belt - 0.02, hi: belt + 0.02, n: 4 }], s.glass, 40);
+  t.loft([{ z: bedZ0 + 0.1, w: w * 0.8, lo: roof - 0.06, hi: roof + 0.02, n: 4 }, { z: 0.65, w: w * 0.82, lo: roof - 0.04, hi: roof + 0.04, n: 4 }, { z: 0.78, w: w * 0.78, lo: roof - 0.1, hi: roof - 0.02, n: 3.4 }], body, 30);
+  // bed: sides, floor, tailgate, rails
+  t.both(d => {
+    t.box(0.08, belt + 0.18, -R + bedZ0 - 0.02, body, d * (w - 0.04), (belt - 0.18) / 2 + 0.0, (R + bedZ0) / 2 - 0.0);
+    t.box(0.1, 0.04, -R + bedZ0 - 0.1, trim, d * (w - 0.04), belt + 0.11, (R + bedZ0) / 2);
+    strut(k, body, [d * w * 0.8, belt, 1.12], [d * w * 0.74, roof - 0.04, 0.72], 0.06, 0.1);
+    strut(k, body, [d * w * 0.83, belt, bedZ0 + 0.14], [d * w * 0.76, roof - 0.04, bedZ0 + 0.16], 0.08, 0.16);
+    strut(k, trim, [d * w * 0.84, belt, -0.05], [d * w * 0.77, roof - 0.04, -0.07], 0.05, 0.07);
+    for (const z of [1.08, -0.05, bedZ0 + 0.02]) t.box(0.006, 0.8, 0.012, trim, d * (w - 0.004), 0.28, z);
+    t.box(0.025, 0.04, 0.17, s.chrome, d * (w + 0.003), belt - 0.12, 0.5); t.box(0.025, 0.04, 0.17, s.chrome, d * (w + 0.003), belt - 0.12, -0.4);
+    t.box(0.2, 0.15, 0.1, trim, d * (w + 0.08), belt + 0.16, 1.05); // tow mirror
+    t.box(0.12, 0.05, 1.9, trim, d * (w + 0.06), -0.24, 0.2); // running board
+    t.box(0.36, 0.22, 0.07, s.lens, d * w * 0.62, belt - 0.2, F - 0.02, 0, d * 0.12); t.box(0.38, 0.03, 0.05, k.mat(0xeaf6ff, { glow: 0.8 }), d * w * 0.62, belt - 0.33, F);
+    t.box(0.1, 0.38, 0.06, k.brake, d * (w - 0.02), belt - 0.06, R + 0.02);
+    t.box(0.06, 0.04, 0.03, s.amber, d * 0.42, roof + 0.05, 0.62);
+    // fender flares
+    for (const z of [FRONT + 0.03, REAR - 0.25]) { const f = t.loft([{ z: z - 0.62, w: 0.04, lo: 0.0, hi: 0.25 }, { z: z - 0.32, w: 0.11, lo: -0.04, hi: 0.45 }, { z, w: 0.13, lo: 0.12, hi: 0.5 }, { z: z + 0.32, w: 0.11, lo: -0.04, hi: 0.45 }, { z: z + 0.62, w: 0.04, lo: 0.0, hi: 0.25 }], trim, 20); f.position.x = d * (w - 0.02); }
+  });
+  t.box(w * 2 - 0.12, 0.06, -R + bedZ0 - 0.1, trim, 0, 0.16, (R + bedZ0) / 2);
+  t.box(w * 2 - 0.04, belt + 0.12, 0.08, body, 0, (belt - 0.12) / 2, R + 0.02); t.box(0.5, 0.06, 0.02, s.chrome, 0, belt - 0.12, R - 0.02);
+  // big chrome grille and bumper
+  t.box(w * 1.3, 0.38, 0.06, trim, 0, belt - 0.27, F - 0.01); for (let i = 0; i < 4; i++) t.box(w * 1.28, 0.025, 0.03, s.chrome, 0, belt - 0.42 + i * 0.1, F + 0.01);
+  t.box(w * 2.06, 0.2, 0.18, s.chrome, 0, -0.08, F + 0.02); t.box(w * 2.04, 0.2, 0.16, s.chrome, 0, -0.06, R - 0.04);
+  t.box(0.12, 0.12, 0.3, s.steel, 0, -0.2, R - 0.2); plate(k, F + 0.12, -0.08); plate(k, R - 0.13, 0.16);
+  t.box(0.06, 0.08, 0.4, trim, 0.0, roof + 0.07, 0.2);
+  return { w, F, R, belt, roof };
+}
+
 export const SHOP_CARS: ShopCar[] = [
   {
-    id: 'rally', name: 'Stage Rally', price: 800, paintable: true, desc: 'Wide-body stage car with carbon wing, roof scoop and light pod.', wheels: { out: 0.13, width: 1.15, rim: 'five', rimColor: 0xe9e4d4 },
-    build: k => {
-      const t = tools(k), s = stock(k), carbon = k.mat(0x1c1e22, { metal: 0.35, rough: 0.35, coat: 0.6 });
-      saloon(k, k.paint, s, { hatch: true });
-      for (const z of [FRONT, REAR]) t.both(d => { const a = t.loft([{ z: z - 0.62, w: 0.05, lo: 0, hi: 0.25 }, { z: z - 0.34, w: 0.14, lo: 0.02, hi: 0.42 }, { z, w: 0.17, lo: 0.16, hi: 0.47 }, { z: z + 0.34, w: 0.14, lo: 0.02, hi: 0.42 }, { z: z + 0.62, w: 0.05, lo: 0, hi: 0.25 }], k.paint, 20); a.position.x = d * 0.86; });
-      arches(k, carbon, 1.0, 0.43, [FRONT, REAR], 0.02);
-      t.box(1.62, 0.035, 0.42, carbon, 0, 1.24, -1.78, 0.1); t.both(d => { t.box(0.03, 0.4, 0.3, carbon, d * 0.5, 1.05, -1.74, 0.3); t.box(0.03, 0.22, 0.46, carbon, d * 0.82, 1.24, -1.78); t.box(0.28, 0.26, 0.03, s.rubber, d * 0.86, -0.3, -1.62); t.box(0.02, 0.16, 1.5, s.white, d * 0.872, 0.16, 0.02); });
-      t.loft([{ z: -0.5, w: 0.14, lo: 1.1, hi: 1.16 }, { z: -0.15, w: 0.22, lo: 1.1, hi: 1.24 }, { z: 0.05, w: 0.22, lo: 1.08, hi: 1.23 }], carbon, 20);
-      t.box(1.16, 0.16, 0.14, carbon, 0, 0.36, 1.86); for (const x of [-0.42, -0.14, 0.14, 0.42]) { t.cyl(0.125, 0.11, 0.14, s.trim, x, 0.41, 1.92, Math.PI / 2); t.cyl(0.105, 0.105, 0.02, s.lens, x, 0.41, 1.995, Math.PI / 2); }
-      t.box(1.42, 0.04, 0.4, carbon, 0, -0.26, 1.94); t.cyl(0.2, 0.2, 0.012, s.white, 0.878, 0.2, -0.32, 0, Math.PI / 2); t.cyl(0.2, 0.2, 0.012, s.white, -0.878, 0.2, -0.32, 0, Math.PI / 2);
-      t.cyl(0.008, 0.008, 0.6, s.trim, 0.2, 1.4, -0.9, -0.3);
-    },
-  },
-  {
-    id: 'taxi', name: 'City Cab', price: 1000, paintable: false, desc: 'Glossy yellow saloon with checker trim and a lit roof sign.', wheels: { out: 0.05, rim: 'steel', rimColor: 0xc9ccd0 },
+    id: 'pip', name: 'Pip Hatch', price: 0, starter: true, paintable: true, desc: 'Cheerful city hatchback. Easy to drive, happy anywhere, slow on the straights.', wheels: { out: 0.03, rim: 'multi', rimColor: 0xc4c8ce },
+    stats: { speed: 4, accel: 4, boost: 3, grip: 5, handling: 5, drift: 4 }, sound: 'small', kind: 'City hatch',
     build: k => {
       const t = tools(k), s = stock(k);
-      saloon(k, k.mat(0xf2b90f, { metal: 0.1, rough: 0.3, coat: 1 }), s);
-      t.both(d => { for (let r = 0; r < 2; r++) for (let i = 0; i < 22; i++) if ((i + r) % 2) t.put(new THREE.Mesh(new THREE.BoxGeometry(0.006, 0.055, 0.075), s.trim), d * 0.862, 0.31 - r * 0.055, -0.84 + i * 0.075); });
-      t.box(0.78, 0.2, 0.26, k.mat(0xfff3c8, { rough: 0.3, glow: 0.55 }), 0, 1.27, -0.36); t.box(0.84, 0.05, 0.3, s.trim, 0, 1.16, -0.36); t.box(0.4, 0.06, 0.005, s.trim, 0, 1.28, -0.228);
+      const h = hatchShell(k, k.paint, s, { w: 0.83, front: 1.98, rear: -1.72, belt: 0.52, roof: 1.2, nose: 0.3 });
+      arches(k, s.trim, h.w + 0.006, 0.43, [FRONT, REAR], 0.03);
+      t.both(d => t.box(0.03, 0.03, 1.3, s.steel, d * 0.5, h.roof + 0.06, -0.5)); // roof rails
     },
   },
   {
-    id: 'police', name: 'Patrol Cruiser', price: 1800, paintable: false, desc: 'Two-tone pursuit saloon with push bar and flashing light bar.', wheels: { out: 0.05, rim: 'steel', rimColor: 0x2a2c30 },
+    id: 'dart', name: 'Dart GTI', price: 900, paintable: true, desc: 'Hot hatch with a turbo four: quick off the line and darty in the bends.', wheels: { front: 1.06, rear: 1.06, out: 0.08, width: 1.2, rim: 'multi', rimColor: 0x24272c },
+    stats: { speed: 5, accel: 6, boost: 4, grip: 6, handling: 7, drift: 5 }, sound: 'turbo', kind: 'Hot hatch',
     build: k => {
-      const t = tools(k), s = stock(k);
-      saloon(k, k.mat(0x0e1116, { metal: 0.2, rough: 0.25, coat: 1 }), s);
-      t.both(d => { t.box(0.012, 0.5, 1.75, s.white, d * 0.862, 0.2, -0.12); t.box(0.016, 0.05, 1.75, k.mat(0x2f62d8, { rough: 0.3 }), d * 0.864, 0.2, -0.12); t.cyl(0.05, 0.05, 0.1, s.chrome, d * 0.86, 0.72, 0.86, Math.PI / 2); });
-      t.loft([{ z: -0.9, w: 0.58, lo: 1.03, hi: 1.115, n: 3.4 }, { z: -0.4, w: 0.6, lo: 1.05, hi: 1.155, n: 3.6 }, { z: 0.05, w: 0.59, lo: 1.02, hi: 1.115, n: 3.4 }], s.white, 28);
-      const red = k.mat(0xd81f26, { rough: 0.12, glow: 1, coat: 1 }), blue = k.mat(0x1f52e0, { rough: 0.12, glow: 1, coat: 1 });
-      t.box(1.12, 0.05, 0.28, s.trim, 0, 1.18, -0.36); t.box(0.5, 0.11, 0.26, red, 0.3, 1.25, -0.36); t.box(0.5, 0.11, 0.26, blue, -0.3, 1.25, -0.36); t.box(0.12, 0.11, 0.26, s.white, 0, 1.25, -0.36);
-      for (const y of [0.02, 0.24]) t.cyl(0.03, 0.03, 1.1, s.trim, 0, y, 2.24, 0, Math.PI / 2); t.both(d => t.box(0.05, 0.42, 0.14, s.trim, d * 0.38, 0.1, 2.18));
-      k.anim(q => { const on = Math.sin(q * 14) > 0; red.emissiveIntensity = on ? 2.2 : 0.05; blue.emissiveIntensity = on ? 0.05 : 2.2; });
+      const t = tools(k), s = stock(k), red = k.mat(0xd81f26, { rough: 0.3 }), carbon = k.mat(0x16181b, { metal: 0.35, rough: 0.32, coat: 0.6 });
+      const h = hatchShell(k, k.paint, s, { w: 0.86, front: 2.02, rear: -1.76, belt: 0.5, roof: 1.12, nose: 0.27, doors: 3 });
+      // flared arches, skirts, splitter, roof spoiler, twin exhausts, red accents
+      for (const z of [FRONT, REAR]) t.both(d => { const f = t.loft([{ z: z - 0.6, w: 0.03, lo: -0.02, hi: 0.2 }, { z: z - 0.3, w: 0.1, lo: -0.06, hi: 0.36 }, { z, w: 0.12, lo: 0.08, hi: 0.4 }, { z: z + 0.3, w: 0.1, lo: -0.06, hi: 0.36 }, { z: z + 0.6, w: 0.03, lo: -0.02, hi: 0.2 }], k.paint, 20); f.position.x = d * 0.85; });
+      arches(k, carbon, 0.965, 0.44, [FRONT, REAR], 0.02);
+      t.both(d => t.box(0.05, 0.08, 1.4, carbon, d * 0.95, -0.24, -0.1));
+      t.box(1.5, 0.03, 0.12, carbon, 0, -0.28, h.F - 0.02); t.box(w2(h), 0.02, 0.012, red, 0, -0.06, h.F - 0.045);
+      t.loft([{ z: h.hz + 0.3, w: 0.58, lo: h.roof - 0.02, hi: h.roof + 0.03, n: 3 }, { z: h.hz + 0.06, w: 0.62, lo: h.roof - 0.06, hi: h.roof + 0.0, n: 3 }, { z: h.hz - 0.04, w: 0.6, lo: h.roof - 0.1, hi: h.roof - 0.06, n: 3 }], k.paint, 24); // roof spoiler
+      for (const x of [-0.1, 0.1]) t.cyl(0.055, 0.06, 0.14, s.chrome, x, -0.25, h.R + 0.02, Math.PI / 2);
+      t.box(0.8, 0.1, 0.12, carbon, 0, -0.3, h.R + 0.08); // diffuser
     },
   },
   {
-    id: 'hotrod', name: 'Hot Rod', price: 2200, paintable: true, desc: 'Chopped coupe, open chrome V8 and fat whitewalls.', wheels: { front: 0.92, rear: 1.3, width: 1.5, out: 0.1, rim: 'deep', whitewall: true },
+    id: 'haul', name: 'Haul Pickup', price: 1200, paintable: true, desc: 'Full-size crew-cab pickup: heavy, boosty, loves gravel and slides wide.', wheels: { front: 1.12, rear: 1.12, out: 0.1, width: 1.25, rim: 'five', rimColor: 0x2a2c30 },
+    stats: { speed: 4, accel: 5, boost: 6, grip: 5, handling: 3, drift: 6 }, tune: { offroadGrip: 0.8, mass: 1450, springK: 32000, restLength: 0.48 }, sound: 'truck', kind: 'Pickup',
     build: k => {
-      const t = tools(k), s = stock(k), o = k.mat(0xff6a13, { rough: 0.3, coat: 1 }), y = k.mat(0xffc61a, { rough: 0.3, coat: 1 });
-      t.loft([{ z: -1.85, w: 0.42, lo: -0.16, hi: 0.36, n: 3 }, { z: -1.55, w: 0.62, lo: -0.2, hi: 0.55, n: 3.4 }, { z: -0.7, w: 0.66, lo: -0.2, hi: 0.6, n: 4 }, { z: 0.2, w: 0.58, lo: -0.18, hi: 0.56, n: 4 }, { z: 0.9, w: 0.4, lo: -0.14, hi: 0.4, n: 4 }, { z: 1.75, w: 0.32, lo: -0.1, hi: 0.36, n: 4 }], k.paint, 36);
-      t.loft([{ z: -1.45, w: 0.52, lo: 0.45, hi: 0.55, n: 3.4 }, { z: -1.15, w: 0.58, lo: 0.45, hi: 0.9, n: 4, top: 0.85 }, { z: -0.5, w: 0.58, lo: 0.45, hi: 0.95, n: 4.4, top: 0.85 }, { z: 0.02, w: 0.56, lo: 0.45, hi: 0.88, n: 4, top: 0.88 }, { z: 0.2, w: 0.52, lo: 0.45, hi: 0.56, n: 3.4 }], k.paint, 32);
-      t.box(0.82, 0.2, 0.03, s.glass, 0, 0.73, 0.12, -0.5); t.box(0.6, 0.16, 0.03, s.glass, 0, 0.72, -1.33, 0.6); t.both(d => { t.box(0.02, 0.2, 0.62, s.glass, d * 0.55, 0.73, -0.5, 0, 0, d * 0.16); });
-      t.box(0.36, 0.3, 0.72, s.steel, 0, 0.42, 1.02); t.both(d => { t.box(0.2, 0.2, 0.72, s.chrome, d * 0.24, 0.56, 1.02, 0, 0, d * -0.7); for (let i = 0; i < 4; i++) { t.cyl(0.035, 0.03, 0.5, s.chrome, d * 0.5, 0.42, 0.76 + i * 0.18, 0.35, d * 1.0); } t.cyl(0.06, 0.06, 1.7, s.chrome, d * 0.7, -0.12, -0.1, Math.PI / 2); });
-      t.box(0.3, 0.16, 0.5, s.chrome, 0, 0.72, 1.02); t.cyl(0.14, 0.14, 0.42, s.steel, 0, 0.86, 1.02, Math.PI / 2); t.box(0.34, 0.2, 0.34, s.chrome, 0, 1.0, 0.98); t.box(0.3, 0.14, 0.03, s.trim, 0, 1.02, 1.16);
-      t.box(0.66, 0.5, 0.1, s.chrome, 0, 0.16, 1.82); for (let i = 0; i < 9; i++) t.box(0.02, 0.42, 0.04, s.trim, -0.24 + i * 0.06, 0.16, 1.88);
-      t.both(d => {
-        t.ball(0.15, s.chrome, d * 0.56, 0.3, 1.72, 1, 1, 1.15); t.cyl(0.12, 0.12, 0.03, s.lens, d * 0.56, 0.3, 1.88, Math.PI / 2); t.cyl(0.02, 0.02, 0.4, s.chrome, d * 0.4, 0.26, 1.72, 0, Math.PI / 2);
-        t.cyl(0.025, 0.025, 1.0, s.chrome, d * 0.55, -0.1, 1.22, 0, Math.PI / 2); t.cyl(0.07, 0.07, 0.03, k.brake, d * 0.38, 0.16, -1.82, Math.PI / 2);
-        for (const [m, z, l, yy, r] of [[o, 0.45, 0.9, 0.24, 0.1], [y, 0.5, 0.6, 0.24, 0.06], [o, 0.3, 0.7, 0.42, 0.07], [o, 0.3, 0.7, 0.06, 0.07]] as [THREE.Material, number, number, number, number][]) t.cone(r, l, m, d * 0.535, yy, z, -Math.PI / 2).scale.x = 0.25;
-      });
+      const s = stock(k);
+      pickup(k, k.paint, s);
     },
   },
   {
-    id: 'kaze', name: 'Kaze S', price: 1800, paintable: true, desc: '90s drift coupe with riveted over-fenders, a tall wing and a carbon lip.', wheels: { out: 0.14, width: 1.25, rim: 'deep', rimColor: 0xd9dde2 },
+    id: 'kaze', name: 'Kaze S', price: 1800, paintable: true, desc: '90s turbo coupe built for sliding: riveted over-fenders, tall wing, carbon lip.', wheels: { out: 0.14, width: 1.25, rim: 'deep', rimColor: 0xd9dde2 },
+    stats: { speed: 6, accel: 6, boost: 5, grip: 4, handling: 7, drift: 10 }, sound: 'turbo', kind: 'Drift coupe',
     build: k => {
       const t = tools(k), s = stock(k), carbon = k.mat(0x1c1e22, { metal: 0.35, rough: 0.35, coat: 0.6 }), red = k.mat(0xd81f26, { rough: 0.3 });
       saloon(k, k.paint, s, { wide: 0.02 });
@@ -220,7 +317,114 @@ export const SHOP_CARS: ShopCar[] = [
     },
   },
   {
-    id: 'gt', name: 'Vanta GT', price: 2800, paintable: true, desc: 'Low, wide supercar with a fastback canopy, light bar tail and a deep diffuser.', wheels: { front: 1.04, rear: 1.1, out: 0.1, width: 1.3, rim: 'multi', rimColor: 0x24272c },
+    id: 'vulcan', name: 'Vulcan V8', price: 2400, paintable: true, desc: 'Big-block muscle car: savage straight-line speed, lazy steering, endless smoke.', wheels: { front: 1.0, rear: 1.1, out: 0.07, width: 1.3, rim: 'five', rimColor: 0x24272c },
+    stats: { speed: 8, accel: 8, boost: 6, grip: 3, handling: 3, drift: 8 }, tune: { mass: 1350, brakeDecel: 16 }, sound: 'v8', kind: 'Muscle car',
+    build: k => {
+      const t = tools(k), s = stock(k), w = 0.9;
+      // long bonnet, short deck, fastback
+      t.loft([
+        { z: -2.2, w: w * 0.88, lo: -0.12, hi: 0.42, n: 5 }, { z: -2.06, w: w * 0.98, lo: -0.26, hi: 0.5, n: 5.6, top: 0.95 }, { z: -1.3, w, lo: -0.28, hi: 0.53, n: 5.6, top: 0.93 },
+        { z: 0.2, w, lo: -0.28, hi: 0.5, n: 5.6, top: 0.94 }, { z: 1.3, w: w * 0.99, lo: -0.28, hi: 0.48, n: 5.4, top: 0.94 }, { z: 2.05, w: w * 0.96, lo: -0.26, hi: 0.4, n: 5, top: 0.94 },
+        { z: 2.3, w: w * 0.9, lo: -0.2, hi: 0.32, n: 4.4 }, { z: 2.36, w: w * 0.8, lo: -0.12, hi: 0.24, n: 4 },
+      ], k.paint, 48);
+      t.loft([
+        { z: -1.75, w: 0.62, lo: 0.46, hi: 0.52, n: 4 }, { z: -1.5, w: 0.68, lo: 0.46, hi: 0.72, n: 4.6, top: 0.8 }, { z: -0.7, w: 0.73, lo: 0.46, hi: 0.98, n: 5.2, top: 0.78 },
+        { z: -0.15, w: 0.74, lo: 0.46, hi: 1.02, n: 5.2, top: 0.78 }, { z: 0.35, w: 0.72, lo: 0.46, hi: 0.86, n: 5, top: 0.8 }, { z: 0.72, w: 0.68, lo: 0.46, hi: 0.54, n: 4.4, top: 0.9 }, { z: 0.82, w: 0.62, lo: 0.46, hi: 0.48, n: 4 },
+      ], s.glass, 42);
+      t.loft([{ z: -1.25, w: 0.56, lo: 0.82, hi: 0.86, n: 3 }, { z: -0.7, w: 0.62, lo: 0.95, hi: 1.035, n: 3.4 }, { z: -0.1, w: 0.62, lo: 0.98, hi: 1.065, n: 3.4 }, { z: 0.15, w: 0.58, lo: 0.93, hi: 0.99, n: 3 }], k.paint, 28);
+      t.both(d => {
+        strut(k, k.paint, [d * 0.66, 0.52, 0.76], [d * 0.6, 1.0, 0.18], 0.05, 0.09);
+        strut(k, k.paint, [d * 0.7, 0.5, -1.62], [d * 0.62, 0.84, -1.2], 0.05, 0.12);
+        for (const z of [0.72, -0.85]) t.box(0.006, 0.62, 0.012, s.trim, d * (w - 0.004), 0.17, z);
+        t.box(0.025, 0.035, 0.18, s.chrome, d * (w + 0.002), 0.36, -0.55);
+        t.box(0.16, 0.1, 0.1, k.paint, d * (w + 0.04), 0.6, 0.62);
+        // hip line over the rear wheel
+        const hip = t.loft([{ z: -2.0, w: 0.02, lo: 0.2, hi: 0.4 }, { z: -1.4, w: 0.08, lo: 0.1, hi: 0.5 }, { z: -0.9, w: 0.08, lo: 0.1, hi: 0.5 }, { z: -0.4, w: 0.02, lo: 0.2, hi: 0.44 }], k.paint, 18); hip.position.x = d * (w - 0.03);
+        // recessed round headlights and quad round tail lights
+        t.cyl(0.12, 0.12, 0.08, s.trim, d * 0.62, 0.22, 2.3, Math.PI / 2); t.cyl(0.095, 0.095, 0.02, s.lens, d * 0.62, 0.22, 2.35, Math.PI / 2);
+        t.cyl(0.07, 0.07, 0.02, s.lens, d * 0.38, 0.22, 2.33, Math.PI / 2);
+        for (const x of [0.62, 0.38]) t.cyl(0.085, 0.085, 0.04, k.brake, d * x, 0.3, -2.22, Math.PI / 2);
+        t.cyl(0.06, 0.065, 0.16, s.chrome, d * 0.55, -0.24, -2.2, Math.PI / 2); t.cyl(0.06, 0.065, 0.16, s.chrome, d * 0.4, -0.24, -2.2, Math.PI / 2);
+        t.box(0.05, 0.07, 2.2, s.trim, d * (w - 0.012), -0.24, 0.0);
+      });
+      // bonnet bulge with scoop, black grille, ducktail, accent stripes
+      t.loft([{ z: 0.85, w: 0.3, lo: 0.47, hi: 0.5 }, { z: 1.3, w: 0.36, lo: 0.47, hi: 0.58 }, { z: 1.9, w: 0.36, lo: 0.44, hi: 0.52 }, { z: 2.15, w: 0.3, lo: 0.4, hi: 0.43 }], k.paint, 24);
+      t.box(0.36, 0.1, 0.2, s.trim, 0, 0.6, 1.5); t.box(0.32, 0.06, 0.02, k.mat(0x050505, { rough: 1 }), 0, 0.6, 1.61);
+      t.box(1.5, 0.22, 0.05, s.trim, 0, 0.18, 2.34); for (let i = 0; i < 5; i++) t.box(1.46, 0.012, 0.02, s.steel, 0, 0.09 + i * 0.045, 2.36);
+      t.box(1.68, 0.05, 0.22, k.paint, 0, 0.53, -2.08, -0.25);
+      for (const x of [-0.13, 0.13]) { t.loft([{ z: -2.0, w: 0.075, lo: 0.535, hi: 0.548, n: 2 }, { z: -1.45, w: 0.075, lo: 0.535, hi: 0.548, n: 2 }], k.accent, 8).position.x = x; t.loft([{ z: 0.86, w: 0.075, lo: 0.503, hi: 0.516, n: 2 }, { z: 1.3, w: 0.075, lo: 0.583, hi: 0.596, n: 2 }, { z: 1.9, w: 0.075, lo: 0.523, hi: 0.536, n: 2 }, { z: 2.18, w: 0.075, lo: 0.433, hi: 0.446, n: 2 }], k.accent, 8).position.x = x; t.box(0.15, 0.012, 1.0, k.accent, x, 1.068, -0.42); }
+      t.box(1.84, 0.12, 0.12, s.trim, 0, -0.18, 2.32); t.box(1.84, 0.12, 0.12, s.trim, 0, -0.16, -2.2);
+      plate(k, 2.39, -0.08); plate(k, -2.24, 0.12);
+      arches(k, k.paint, w + 0.006);
+    },
+  },
+  {
+    id: 'rally', name: 'Stage Rally', price: 3000, paintable: true, desc: 'All-wheel-drive stage car: huge traction on any surface, light pod and carbon wing.', wheels: { out: 0.13, width: 1.15, rim: 'five', rimColor: 0xe9e4d4 },
+    stats: { speed: 6, accel: 8, boost: 6, grip: 8, handling: 8, drift: 6 }, tune: { offroadGrip: 0.85 }, sound: 'turbo', kind: 'Rally car',
+    build: k => {
+      const t = tools(k), s = stock(k), carbon = k.mat(0x1c1e22, { metal: 0.35, rough: 0.35, coat: 0.6 });
+      saloon(k, k.paint, s, { hatch: true });
+      for (const z of [FRONT, REAR]) t.both(d => { const a = t.loft([{ z: z - 0.62, w: 0.05, lo: 0, hi: 0.25 }, { z: z - 0.34, w: 0.14, lo: 0.02, hi: 0.42 }, { z, w: 0.17, lo: 0.16, hi: 0.47 }, { z: z + 0.34, w: 0.14, lo: 0.02, hi: 0.42 }, { z: z + 0.62, w: 0.05, lo: 0, hi: 0.25 }], k.paint, 20); a.position.x = d * 0.86; });
+      arches(k, carbon, 1.0, 0.43, [FRONT, REAR], 0.02);
+      t.box(1.62, 0.035, 0.42, carbon, 0, 1.24, -1.78, 0.1); t.both(d => { t.box(0.03, 0.4, 0.3, carbon, d * 0.5, 1.05, -1.74, 0.3); t.box(0.03, 0.22, 0.46, carbon, d * 0.82, 1.24, -1.78); t.box(0.28, 0.26, 0.03, s.rubber, d * 0.86, -0.3, -1.62); t.box(0.02, 0.16, 1.5, s.white, d * 0.872, 0.16, 0.02); });
+      t.loft([{ z: -0.5, w: 0.14, lo: 1.1, hi: 1.16 }, { z: -0.15, w: 0.22, lo: 1.1, hi: 1.24 }, { z: 0.05, w: 0.22, lo: 1.08, hi: 1.23 }], carbon, 20);
+      t.box(1.16, 0.16, 0.14, carbon, 0, 0.36, 1.86); for (const x of [-0.42, -0.14, 0.14, 0.42]) { t.cyl(0.125, 0.11, 0.14, s.trim, x, 0.41, 1.92, Math.PI / 2); t.cyl(0.105, 0.105, 0.02, s.lens, x, 0.41, 1.995, Math.PI / 2); }
+      t.box(1.42, 0.04, 0.4, carbon, 0, -0.26, 1.94); t.cyl(0.2, 0.2, 0.012, s.white, 0.878, 0.2, -0.32, 0, Math.PI / 2); t.cyl(0.2, 0.2, 0.012, s.white, -0.878, 0.2, -0.32, 0, Math.PI / 2);
+      t.cyl(0.008, 0.008, 0.6, s.trim, 0.2, 1.4, -0.9, -0.3);
+    },
+  },
+  {
+    id: 'trophy', name: 'Dune Trophy', price: 3600, paintable: true, desc: 'Long-travel desert truck: soaks up jumps, grips off-road and flies further.', wheels: { front: 1.22, rear: 1.22, width: 1.4, out: 0.24, rim: 'lug', rimColor: 0x2a2c30 },
+    stats: { speed: 6, accel: 7, boost: 8, grip: 6, handling: 4, drift: 6 }, tune: { offroadGrip: 0.95, springK: 27000, damperC: 2700, restLength: 0.55, airTorque: 4.6, jumpVel: 7.4, mass: 1350 }, sound: 'truck', kind: 'Trophy truck',
+    build: k => {
+      const t = tools(k), s = stock(k), tube = k.mat(0x1d1f23, { metal: 0.6, rough: 0.4 }), led = k.mat(0xfff6dc, { rough: 0.1, glow: 1.2, coat: 1 });
+      // fibreglass nose, cab and bed sides, sitting high on the long-travel suspension
+      t.loft([{ z: 0.0, w: 0.86, lo: 0.0, hi: 0.62, n: 5 }, { z: 1.2, w: 0.86, lo: 0.0, hi: 0.58, n: 5, top: 0.94 }, { z: 1.9, w: 0.8, lo: 0.05, hi: 0.44, n: 4 }, { z: 2.18, w: 0.66, lo: 0.12, hi: 0.32, n: 3.4 }], k.paint, 40);
+      t.loft([{ z: -0.95, w: 0.8, lo: 0.6, hi: 0.64, n: 5 }, { z: -0.8, w: 0.82, lo: 0.6, hi: 1.28, n: 6, top: 0.86 }, { z: 0.15, w: 0.82, lo: 0.6, hi: 1.3, n: 6, top: 0.86 }, { z: 0.6, w: 0.8, lo: 0.6, hi: 0.86, n: 5, top: 0.9 }, { z: 0.8, w: 0.76, lo: 0.6, hi: 0.64, n: 4 }], s.glass, 36);
+      t.loft([{ z: -0.85, w: 0.7, lo: 1.24, hi: 1.3, n: 3 }, { z: -0.5, w: 0.74, lo: 1.27, hi: 1.34, n: 3.4 }, { z: 0.15, w: 0.73, lo: 1.25, hi: 1.32, n: 3.4 }], k.paint, 28);
+      t.loft([{ z: -0.95, w: 0.86, lo: 0.0, hi: 0.66, n: 5 }, { z: 0.0, w: 0.86, lo: 0.0, hi: 0.66, n: 5 }], k.paint, 36);
+      t.both(d => {
+        t.box(0.06, 0.42, 1.55, k.paint, d * 0.83, 0.38, -1.72); // bed sides
+        t.box(0.05, 0.72, 0.06, k.paint, d * 0.78, 0.98, 0.62, -0.5); // A-pillar
+        strut(k, tube, [d * 0.62, 1.3, -0.92], [d * 0.62, 0.42, -2.42], 0.07, 0.07); // cage from the roof down to the rear shocks
+        strut(k, tube, [d * 0.62, 0.9, -1.65], [d * 0.62, 0.36, -1.25], 0.05, 0.05);
+        t.cyl(0.07, 0.07, 0.55, s.chrome, d * 0.62, 0.15, -1.25, 0.6); // rear shocks
+        t.cyl(0.07, 0.07, 0.55, s.chrome, d * 0.62, 0.15, 1.2, -0.6); // front shocks
+        t.box(0.16, 0.08, 0.06, led, d * 0.5, 0.38, 2.15, 0, d * 0.3);
+        t.box(0.12, 0.2, 0.05, k.brake, d * 0.8, 0.5, -2.5);
+        t.box(0.2, 0.06, 0.6, tube, d * 0.86, 0.02, 1.2); t.box(0.2, 0.06, 0.6, tube, d * 0.86, 0.02, -1.2); // fender flares
+      });
+      t.box(1.66, 0.06, 1.55, tube, 0, 0.18, -1.72); // bed floor
+      t.box(1.6, 0.3, 0.06, k.paint, 0, 0.36, -2.5); // tailgate
+      // spare tyre lying in the bed
+      t.put(new THREE.Mesh(new THREE.TorusGeometry(0.36, 0.14, 10, 22), s.rubber), 0, 0.42, -1.75, Math.PI / 2);
+      t.cyl(0.2, 0.2, 0.12, s.steel, 0, 0.42, -1.75);
+      // roof light bar and front bumper tube
+      t.box(1.4, 0.12, 0.14, tube, 0, 1.42, 0.12); for (let i = 0; i < 6; i++) t.box(0.18, 0.08, 0.02, led, -0.55 + i * 0.22, 1.42, 0.2);
+      t.cyl(0.04, 0.04, 1.5, tube, 0, 0.12, 2.22, 0, Math.PI / 2); t.both(d => t.cyl(0.035, 0.035, 0.4, tube, d * 0.6, 0.25, 2.1, -0.5));
+      t.box(0.6, 0.1, 0.03, s.trim, 0, 0.3, 2.19); // grille
+      t.cyl(0.012, 0.012, 1.0, tube, -0.55, 1.85, -0.4, -0.2); // whip antenna
+      t.box(0.08, 0.3, 0.06, k.mat(0xef6a4c, { rough: 0.5 }), -0.55, 2.4, -0.48);
+      plate(k, -2.54, 0.36);
+    },
+  },
+  {
+    id: 'police', name: 'Interceptor', price: 4500, paintable: false, desc: 'Pursuit saloon with a tuned V8, big boost and flashing light bar.', wheels: { out: 0.05, rim: 'steel', rimColor: 0x2a2c30 },
+    stats: { speed: 8, accel: 7, boost: 9, grip: 6, handling: 6, drift: 4 }, sound: 'v8', kind: 'Pursuit car',
+    build: k => {
+      const t = tools(k), s = stock(k);
+      saloon(k, k.mat(0x0e1116, { metal: 0.2, rough: 0.25, coat: 1 }), s);
+      t.both(d => { t.box(0.012, 0.5, 1.75, s.white, d * 0.862, 0.2, -0.12); t.box(0.016, 0.05, 1.75, k.mat(0x2f62d8, { rough: 0.3 }), d * 0.864, 0.2, -0.12); t.cyl(0.05, 0.05, 0.1, s.chrome, d * 0.86, 0.72, 0.86, Math.PI / 2); });
+      t.loft([{ z: -0.9, w: 0.58, lo: 1.03, hi: 1.115, n: 3.4 }, { z: -0.4, w: 0.6, lo: 1.05, hi: 1.155, n: 3.6 }, { z: 0.05, w: 0.59, lo: 1.02, hi: 1.115, n: 3.4 }], s.white, 28);
+      const red = k.mat(0xd81f26, { rough: 0.12, glow: 1, coat: 1 }), blue = k.mat(0x1f52e0, { rough: 0.12, glow: 1, coat: 1 });
+      t.box(1.12, 0.05, 0.28, s.trim, 0, 1.18, -0.36); t.box(0.5, 0.11, 0.26, red, 0.3, 1.25, -0.36); t.box(0.5, 0.11, 0.26, blue, -0.3, 1.25, -0.36); t.box(0.12, 0.11, 0.26, s.white, 0, 1.25, -0.36);
+      for (const y of [0.02, 0.24]) t.cyl(0.03, 0.03, 1.1, s.trim, 0, y, 2.24, 0, Math.PI / 2); t.both(d => t.box(0.05, 0.42, 0.14, s.trim, d * 0.38, 0.1, 2.18));
+      k.anim(q => { const on = Math.sin(q * 14) > 0; red.emissiveIntensity = on ? 2.2 : 0.05; blue.emissiveIntensity = on ? 0.05 : 2.2; });
+    },
+  },
+  {
+    id: 'gt', name: 'Vanta GT', price: 6000, paintable: true, desc: 'Mid-engine supercar: brutal pace, sharp turn-in, glued to the road.', wheels: { front: 1.04, rear: 1.1, out: 0.1, width: 1.3, rim: 'multi', rimColor: 0x24272c },
+    stats: { speed: 9, accel: 8, boost: 7, grip: 8, handling: 7, drift: 5 }, sound: 'race', kind: 'Supercar',
     build: k => {
       const t = tools(k), s = stock(k), carbon = k.mat(0x16181b, { metal: 0.35, rough: 0.32, coat: 0.6 }), led = k.mat(0xeaf6ff, { rough: 0.1, glow: 0.9, coat: 1 });
       t.loft([
@@ -251,59 +455,8 @@ export const SHOP_CARS: ShopCar[] = [
     },
   },
   {
-    id: 'trophy', name: 'Dune Trophy', price: 3400, paintable: true, desc: 'Long-travel desert trophy truck with a roll cage, spare tyre and roof lights.', wheels: { front: 1.22, rear: 1.22, width: 1.4, out: 0.24, rim: 'lug', rimColor: 0x2a2c30 },
-    build: k => {
-      const t = tools(k), s = stock(k), tube = k.mat(0x1d1f23, { metal: 0.6, rough: 0.4 }), led = k.mat(0xfff6dc, { rough: 0.1, glow: 1.2, coat: 1 });
-      // fibreglass nose, cab and bed sides, sitting high on the long-travel suspension
-      t.loft([{ z: 0.0, w: 0.86, lo: 0.0, hi: 0.62, n: 5 }, { z: 1.2, w: 0.86, lo: 0.0, hi: 0.58, n: 5, top: 0.94 }, { z: 1.9, w: 0.8, lo: 0.05, hi: 0.44, n: 4 }, { z: 2.18, w: 0.66, lo: 0.12, hi: 0.32, n: 3.4 }], k.paint, 40);
-      t.loft([{ z: -0.95, w: 0.8, lo: 0.6, hi: 0.64, n: 5 }, { z: -0.8, w: 0.82, lo: 0.6, hi: 1.28, n: 6, top: 0.86 }, { z: 0.15, w: 0.82, lo: 0.6, hi: 1.3, n: 6, top: 0.86 }, { z: 0.6, w: 0.8, lo: 0.6, hi: 0.86, n: 5, top: 0.9 }, { z: 0.8, w: 0.76, lo: 0.6, hi: 0.64, n: 4 }], s.glass, 36);
-      t.loft([{ z: -0.85, w: 0.7, lo: 1.24, hi: 1.3, n: 3 }, { z: -0.5, w: 0.74, lo: 1.27, hi: 1.34, n: 3.4 }, { z: 0.15, w: 0.73, lo: 1.25, hi: 1.32, n: 3.4 }], k.paint, 28);
-      t.loft([{ z: -0.95, w: 0.86, lo: 0.0, hi: 0.66, n: 5 }, { z: 0.0, w: 0.86, lo: 0.0, hi: 0.66, n: 5 }], k.paint, 36);
-      t.both(d => {
-        t.box(0.06, 0.42, 1.55, k.paint, d * 0.83, 0.38, -1.72); // bed sides
-        t.box(0.05, 0.72, 0.06, k.paint, d * 0.78, 0.98, 0.62, -0.5); // A-pillar
-        t.box(0.07, 0.07, 1.75, tube, d * 0.62, 0.92, -1.65, -0.5); // cage down to the rear shocks
-        t.cyl(0.035, 0.035, 0.75, tube, d * 0.62, 0.62, -2.35, 0.2);
-        t.cyl(0.07, 0.07, 0.55, s.chrome, d * 0.62, 0.15, -1.25, 0.6); // rear shocks
-        t.cyl(0.07, 0.07, 0.55, s.chrome, d * 0.62, 0.15, 1.2, -0.6); // front shocks
-        t.box(0.16, 0.08, 0.06, led, d * 0.5, 0.38, 2.15, 0, d * 0.3);
-        t.box(0.12, 0.2, 0.05, k.brake, d * 0.8, 0.5, -2.5);
-        t.box(0.2, 0.06, 0.6, tube, d * 0.86, 0.02, 1.2); t.box(0.2, 0.06, 0.6, tube, d * 0.86, 0.02, -1.2); // fender flares
-      });
-      t.box(1.66, 0.06, 1.55, tube, 0, 0.18, -1.72); // bed floor
-      t.box(1.6, 0.3, 0.06, k.paint, 0, 0.36, -2.5); // tailgate
-      // spare tyre lying in the bed
-      t.put(new THREE.Mesh(new THREE.TorusGeometry(0.36, 0.14, 10, 22), s.rubber), 0, 0.42, -1.75, Math.PI / 2);
-      t.cyl(0.2, 0.2, 0.12, s.steel, 0, 0.42, -1.75);
-      // roof light bar and front bumper tube
-      t.box(1.4, 0.12, 0.14, tube, 0, 1.42, 0.12); for (let i = 0; i < 6; i++) t.box(0.18, 0.08, 0.02, led, -0.55 + i * 0.22, 1.42, 0.2);
-      t.cyl(0.04, 0.04, 1.5, tube, 0, 0.12, 2.22, 0, Math.PI / 2); t.both(d => t.cyl(0.035, 0.035, 0.4, tube, d * 0.6, 0.25, 2.1, -0.5));
-      t.box(0.6, 0.1, 0.03, s.trim, 0, 0.3, 2.19); // grille
-      t.cyl(0.012, 0.012, 1.0, tube, -0.55, 1.85, -0.4, -0.2); // whip antenna
-      t.box(0.08, 0.3, 0.06, k.mat(0xef6a4c, { rough: 0.5 }), -0.55, 2.4, -0.48);
-      plate(k, -2.54, 0.36);
-    },
-  },
-  {
-    id: 'monster', name: 'Monster Truck', price: 3500, paintable: true, desc: 'Lifted pickup on coil-overs with a tube chassis.', wheels: { front: 1.85, rear: 1.85, width: 2.1, out: 0.3, rim: 'lug', rimColor: 0xd0d3d8 },
-    build: k => {
-      const t = tools(k), s = stock(k), spring = k.mat(0xf2c21a, { rough: 0.35, coat: 0.6 });
-      t.loft([{ z: -2.1, w: 0.74, lo: 0.75, hi: 1.22, n: 4.4 }, { z: -1.95, w: 0.82, lo: 0.66, hi: 1.28, n: 5 }, { z: 0, w: 0.82, lo: 0.64, hi: 1.28, n: 5 }, { z: 0.95, w: 0.82, lo: 0.64, hi: 1.26, n: 4.6 }, { z: 1.75, w: 0.8, lo: 0.66, hi: 1.18, n: 4.2 }, { z: 2.1, w: 0.7, lo: 0.74, hi: 1.04, n: 3.6 }], k.paint, 44);
-      t.loft([{ z: -0.72, w: 0.68, lo: 1.15, hi: 1.28, n: 4 }, { z: -0.6, w: 0.72, lo: 1.15, hi: 1.82, n: 5, top: 0.8 }, { z: -0.1, w: 0.72, lo: 1.15, hi: 1.86, n: 5, top: 0.8 }, { z: 0.3, w: 0.72, lo: 1.15, hi: 1.78, n: 5, top: 0.82 }, { z: 0.85, w: 0.7, lo: 1.15, hi: 1.4, n: 4.2 }, { z: 1.02, w: 0.64, lo: 1.15, hi: 1.24, n: 4 }], s.glass, 40);
-      t.loft([{ z: -0.66, w: 0.56, lo: 1.74, hi: 1.82, n: 3 }, { z: -0.2, w: 0.58, lo: 1.78, hi: 1.9, n: 3.4 }, { z: 0.32, w: 0.55, lo: 1.7, hi: 1.8, n: 3 }], k.paint, 28);
-      t.box(1.36, 0.04, 1.18, s.trim, 0, 1.285, -1.35); t.both(d => {
-        t.box(0.05, 0.72, 0.06, k.paint, d * 0.62, 1.52, 0.62, -0.8, 0, d * 0.2); t.box(0.06, 0.56, 0.14, k.paint, d * 0.63, 1.52, -0.6, 0.05, 0, d * 0.2);
-        for (const z of [FRONT, REAR]) { for (let i = 0; i < 7; i++) t.put(new THREE.Mesh(new THREE.TorusGeometry(0.085, 0.022, 6, 14), spring), d * 0.52, 0.24 + i * 0.07, z, Math.PI / 2); t.cyl(0.035, 0.035, 0.7, s.chrome, d * 0.52, 0.45, z); t.box(0.1, 0.1, 0.55, s.trim, d * 0.42, 0.18, z - Math.sign(z) * 0.3); }
-        t.cyl(0.05, 0.05, 2.9, s.steel, d * 0.4, 0.5, 0, Math.PI / 2); t.cyl(0.035, 0.035, 0.95, s.trim, d * 0.55, 1.62, -0.9, 0.5);
-        t.box(0.3, 0.14, 0.08, s.lens, d * 0.5, 0.98, 2.06, 0, d * 0.3); t.box(0.14, 0.26, 0.06, k.brake, d * 0.66, 1.0, -2.08); t.box(0.01, 0.4, 0.01, s.trim, d * 0.825, 0.98, 0.45); t.box(0.02, 0.04, 0.14, s.chrome, d * 0.83, 1.12, 0.0);
-        for (let i = 0; i < 3; i++) t.cone(0.1 - i * 0.02, 0.9 - i * 0.15, spring, d * 0.822, 1.04 - i * 0.12, 0.9, -Math.PI / 2).scale.x = 0.15;
-      });
-      for (const x of [-0.42, -0.14, 0.14, 0.42]) { t.cyl(0.1, 0.09, 0.1, s.trim, x, 1.98, 0.02, Math.PI / 2); t.cyl(0.085, 0.085, 0.02, s.lens, x, 1.98, 0.08, Math.PI / 2); } t.cyl(0.03, 0.03, 1.2, s.trim, 0, 1.9, 0.02, 0, Math.PI / 2);
-      for (const z of [FRONT, REAR]) { t.cyl(0.09, 0.09, 1.9, s.steel, 0, 0.18, z, 0, Math.PI / 2); t.ball(0.2, s.steel, 0, 0.18, z); } t.box(0.7, 0.2, 0.05, s.trim, 0, 0.96, 2.1); t.box(1.4, 0.14, 0.12, s.chrome, 0, 0.72, 2.12);
-    },
-  },
-  {
-    id: 'formula', name: 'Open Wheeler', price: 4500, paintable: true, desc: 'Sculpted sidepods, halo, carbon wings and slick tyres.', wheels: { front: 1.0, rear: 1.06, width: 1.75, out: 0.16, rim: 'slick', rimColor: 0x15171a },
+    id: 'formula', name: 'Open Wheeler', price: 8000, paintable: true, desc: 'Single-seat race car: unreal grip and steering, but it hates to slide.', wheels: { front: 1.0, rear: 1.06, width: 1.75, out: 0.16, rim: 'slick', rimColor: 0x15171a },
+    stats: { speed: 8, accel: 9, boost: 6, grip: 10, handling: 10, drift: 1 }, tune: { mass: 820 }, sound: 'race', kind: 'Race car',
     build: k => {
       const t = tools(k), s = stock(k), carbon = k.mat(0x15171a, { metal: 0.4, rough: 0.35, coat: 0.6 });
       t.loft([{ z: -1.95, w: 0.16, lo: -0.2, hi: 0.06, n: 3 }, { z: -1.3, w: 0.26, lo: -0.28, hi: 0.4, n: 3 }, { z: -0.6, w: 0.34, lo: -0.3, hi: 0.5, n: 3.2 }, { z: 0.1, w: 0.34, lo: -0.3, hi: 0.3, n: 3.6 }, { z: 0.9, w: 0.27, lo: -0.26, hi: 0.22, n: 3.4 }, { z: 1.7, w: 0.19, lo: -0.24, hi: 0.06, n: 3 }, { z: 2.25, w: 0.13, lo: -0.24, hi: -0.1, n: 2.6 }], k.paint, 36);
@@ -320,57 +473,41 @@ export const SHOP_CARS: ShopCar[] = [
     },
   },
   {
-    id: 'tank', name: 'Battle Tank', price: 6000, paintable: true, desc: 'Sloped armour, running tracks, skirts and a live turret.', wheels: { hidden: true },
+    id: 'apex', name: 'Apex R', price: 10000, paintable: true, desc: 'Track-only hypercar: the fastest, hardest-launching, biggest-boost car on the mountain.', wheels: { front: 1.04, rear: 1.12, out: 0.12, width: 1.4, rim: 'multi', rimColor: 0x16181b },
+    stats: { speed: 10, accel: 10, boost: 9, grip: 9, handling: 8, drift: 5 }, tune: { downforce: 3.2 }, sound: 'race', kind: 'Hypercar',
     build: k => {
-      const t = tools(k), s = stock(k), dark = k.mat(0x2b2e29, { metal: 0.4, rough: 0.65 }), track = k.mat(0x1b1c1c, { metal: 0.5, rough: 0.7 });
-      const plateMat = k.paint as THREE.MeshStandardMaterial; if ('roughness' in plateMat) { plateMat.roughness = 0.75; plateMat.metalness = 0.15; if ('clearcoat' in plateMat) (plateMat as THREE.MeshPhysicalMaterial).clearcoat = 0; }
-      t.loft([{ z: -2.1, w: 0.62, lo: -0.1, hi: 0.36, n: 8 }, { z: -1.95, w: 0.64, lo: -0.28, hi: 0.5, n: 8 }, { z: 0.6, w: 0.64, lo: -0.28, hi: 0.5, n: 8 }, { z: 1.5, w: 0.64, lo: -0.24, hi: 0.34, n: 8 }, { z: 2.1, w: 0.6, lo: -0.02, hi: 0.1, n: 6 }], k.paint, 40);
-      t.box(2.2, 0.06, 3.7, k.paint, 0, 0.42, -0.08); t.both(d => { for (let i = 0; i < 5; i++) t.box(0.05, 0.36, 0.68, k.paint, d * 1.1, 0.22, 1.36 - i * 0.72); });
-      const links: { m: THREE.InstancedMesh; d: number }[] = [], wheels: THREE.Object3D[] = [], N = 46, dummy = new THREE.Object3D();
-      const R = 0.27, L = 1.62; const at = (u: number): [number, number, number] => { // stadium loop: position (y, z) and angle
-        const P = 2 * (2 * L) + 2 * Math.PI * R, q = ((u % 1) + 1) % 1 * P, cy = GROUND + R + 0.03;
-        if (q < 2 * L) return [cy - R, L - q, 0];
-        if (q < 2 * L + Math.PI * R) { const a = (q - 2 * L) / R; return [cy - Math.cos(a) * R, -L - Math.sin(a) * R, -a]; }
-        if (q < 4 * L + Math.PI * R) return [cy + R, -L + (q - 2 * L - Math.PI * R), Math.PI];
-        const a = (q - 4 * L - Math.PI * R) / R; return [cy + Math.cos(a) * R, L + Math.sin(a) * R, Math.PI - a];
-      };
+      const t = tools(k), s = stock(k), carbon = k.mat(0x15171a, { metal: 0.4, rough: 0.3, coat: 0.7 }), led = k.mat(0xeaf6ff, { rough: 0.1, glow: 1, coat: 1 });
+      t.loft([
+        { z: -2.25, w: 0.86, lo: -0.16, hi: 0.3, n: 4.4 }, { z: -2.1, w: 0.98, lo: -0.28, hi: 0.4, n: 5, top: 0.92 }, { z: -1.2, w: 1.02, lo: -0.31, hi: 0.44, n: 5.2, top: 0.86 },
+        { z: -0.3, w: 0.96, lo: -0.31, hi: 0.38, n: 5.2, top: 0.84 }, { z: 0.8, w: 0.99, lo: -0.31, hi: 0.32, n: 5, top: 0.86 }, { z: 1.6, w: 0.95, lo: -0.3, hi: 0.22, n: 4.4 },
+        { z: 2.1, w: 0.84, lo: -0.28, hi: 0.08, n: 3.6 }, { z: 2.28, w: 0.64, lo: -0.25, hi: -0.02, n: 3 },
+      ], k.paint, 52);
+      // teardrop canopy
+      t.loft([{ z: -1.25, w: 0.3, lo: 0.36, hi: 0.4, n: 3 }, { z: -0.9, w: 0.5, lo: 0.34, hi: 0.66, n: 4, top: 0.7 }, { z: -0.35, w: 0.62, lo: 0.32, hi: 0.8, n: 4.6, top: 0.66 }, { z: 0.2, w: 0.62, lo: 0.31, hi: 0.76, n: 4.6, top: 0.68 }, { z: 0.8, w: 0.52, lo: 0.29, hi: 0.4, n: 4 }, { z: 1.0, w: 0.4, lo: 0.28, hi: 0.3, n: 3.4 }], s.glass, 40);
+      t.loft([{ z: -1.18, w: 0.22, lo: 0.4, hi: 0.44, n: 2.6 }, { z: -0.8, w: 0.4, lo: 0.6, hi: 0.69, n: 3 }, { z: -0.3, w: 0.46, lo: 0.75, hi: 0.83, n: 3.2 }, { z: 0.1, w: 0.44, lo: 0.72, hi: 0.79, n: 3 }, { z: 0.3, w: 0.34, lo: 0.66, hi: 0.7, n: 2.6 }], k.paint, 28);
+      // engine cover fins and louvres
+      t.box(0.03, 0.18, 1.0, k.paint, 0, 0.48, -1.6); for (let i = 0; i < 6; i++) t.box(0.7, 0.012, 0.05, carbon, 0, 0.45, -1.3 - i * 0.12, 0.25);
       t.both(d => {
-        const belt = live(t.put(new THREE.InstancedMesh(new THREE.BoxGeometry(0.44, 0.045, 0.155), track, N), 0, 0, 0)); belt.frustumCulled = false; links.push({ m: belt, d });
-        for (let i = 0; i < 6; i++) { const g = new THREE.Group(); t.cyl(0.22, 0.22, 0.36, s.rubber, 0, 0, 0, 0, Math.PI / 2, 22, g); t.cyl(0.15, 0.15, 0.38, dark, 0, 0, 0, 0, Math.PI / 2, 14, g); for (let b = 0; b < 5; b++) t.cyl(0.025, 0.025, 0.4, s.steel, 0, Math.cos(b * 1.257) * 0.1, Math.sin(b * 1.257) * 0.1, 0, Math.PI / 2, 8, g); t.put(g, d * 0.86, GROUND + 0.27, 1.5 - i * 0.6); wheels.push(g); }
-        t.box(0.2, 0.12, 0.1, s.lens, d * 0.75, 0.5, 1.7); t.box(0.16, 0.08, 0.04, k.brake, d * 0.8, 0.34, -1.95); t.cyl(0.07, 0.07, 0.5, s.steel, d * 0.7, 0.52, -1.75, Math.PI / 2);
-        for (let i = 0; i < 2; i++) t.box(0.34, 0.2, 0.5, dark, d * 0.88, 0.54, -0.5 - i * 0.6);
+        // huge side intakes, mirrors on stalks, slim LED lights
+        t.loft([{ z: -1.3, w: 0.02, lo: -0.05, hi: 0.3 }, { z: -0.9, w: 0.12, lo: -0.1, hi: 0.32 }, { z: -0.5, w: 0.06, lo: -0.05, hi: 0.3 }], carbon, 16).position.x = d * 0.96;
+        t.box(0.04, 0.3, 0.42, k.mat(0x050506, { rough: 1 }), d * 1.0, 0.1, -0.85);
+        t.box(0.16, 0.07, 0.09, k.paint, d * 0.74, 0.48, 0.55); t.box(0.03, 0.12, 0.03, carbon, d * 0.66, 0.42, 0.55);
+        t.box(0.42, 0.03, 0.06, led, d * 0.6, 0.08, 2.15, 0, d * 0.5); t.box(0.46, 0.07, 0.1, s.trim, d * 0.6, 0.06, 2.12, 0, d * 0.5);
+        t.box(0.5, 0.03, 0.04, k.brake, d * 0.55, 0.3, -2.22, 0, d * -0.3);
+        t.box(0.06, 0.08, 2.4, carbon, d * 1.0, -0.26, -0.1);
+        t.box(0.03, 0.3, 0.5, carbon, d * 0.75, 1.1, -2.1); strut(k, carbon, [d * 0.36, 0.42, -1.75], [d * 0.36, 1.1, -2.0], 0.05, 0.12); // wing endplates + swan necks
       });
-      for (let i = 0; i < 6; i++) t.box(0.9, 0.02, 0.06, dark, 0, 0.51, -1.1 - i * 0.12); t.both(d => t.ringTube(0.08, 0.025, s.steel, d * 0.35, 0.02, 2.12, Math.PI * 2, 0));
-      const tur = new THREE.Group();
-      const loft = (secs: Sec[], m: THREE.Material) => { const o = new THREE.Mesh(loftGeometry(secs, 36), m); o.castShadow = true; tur.add(o); };
-      loft([{ z: -1.0, w: 0.5, lo: 0.04, hi: 0.4, n: 5 }, { z: -0.6, w: 0.76, lo: 0, hi: 0.5, n: 4, top: 0.8 }, { z: 0.2, w: 0.8, lo: 0, hi: 0.5, n: 4, top: 0.76 }, { z: 0.75, w: 0.55, lo: 0.04, hi: 0.42, n: 4, top: 0.8 }, { z: 0.95, w: 0.28, lo: 0.1, hi: 0.36, n: 3.4 }], k.paint);
-      const gun = new THREE.Group(); t.box(0.4, 0.3, 0.3, dark, 0, 0, 0, 0, 0, 0, gun); t.cyl(0.085, 0.105, 2.1, k.paint, 0, 0, 1.15, Math.PI / 2, 0, 20, gun); t.cyl(0.12, 0.12, 0.4, k.paint, 0, 0, 1.0, Math.PI / 2, 0, 20, gun); t.cyl(0.13, 0.13, 0.28, dark, 0, 0, 2.3, Math.PI / 2, 0, 20, gun); t.cyl(0.055, 0.055, 0.02, s.trim, 0, 0, 2.45, Math.PI / 2, 0, 16, gun); t.put(gun, 0, 0.24, 0.95, 0, 0, 0, tur);
-      t.cyl(0.24, 0.26, 0.12, dark, 0.26, 0.54, -0.15, 0, 0, 20, tur); t.cyl(0.2, 0.2, 0.03, k.paint, 0.26, 0.61, -0.15, 0, 0, 20, tur); t.box(0.16, 0.12, 0.14, s.glass, -0.28, 0.54, 0.2, 0, 0, 0, tur); t.cyl(0.012, 0.018, 1.5, s.trim, -0.5, 1.15, -0.6, -0.08, 0, 6, tur); t.cyl(0.03, 0.03, 0.7, dark, 0.26, 0.72, 0.1, Math.PI / 2, 0, 12, tur); t.box(0.06, 0.1, 0.2, dark, 0.26, 0.7, -0.2, 0, 0, 0, tur);
-      t.both(d => { for (let i = 0; i < 3; i++) t.cyl(0.045, 0.045, 0.2, dark, d * 0.72, 0.34, 0.3 + i * 0.13, 0.9, d * -0.4, 12, tur); });
-      t.put(tur, 0, 0.46, -0.15);
-      k.anim(q => {
-        tur.rotation.y = Math.sin(q * 0.55) * 0.32; gun.rotation.x = -0.03 + Math.sin(q * 0.8) * 0.04;
-        const u = (q * 0.16) % 1; for (const l of links) { for (let i = 0; i < N; i++) { const [y, z, a] = at(i / N + u); dummy.position.set(l.d * 0.86, y, z); dummy.rotation.x = a; dummy.updateMatrix(); l.m.setMatrixAt(i, dummy.matrix); } l.m.instanceMatrix.needsUpdate = true; }
-        for (const w of wheels) w.rotation.x = q * 4.6;
-      });
+      t.box(1.5, 0.04, 0.42, carbon, 0, 1.12, -2.08, 0.14); t.box(1.5, 0.03, 0.18, carbon, 0, 1.2, -2.26, 0.55); // two-element wing
+      t.box(1.5, 0.03, 0.28, carbon, 0, -0.29, 2.12); t.both(d => t.box(0.3, 0.02, 0.16, carbon, d * 0.86, -0.12, 2.06, 0, 0, d * -0.25)); // splitter + canards
+      t.box(1.6, 0.12, 0.34, carbon, 0, -0.26, -2.1); for (let i = -3; i <= 3; i++) t.box(0.02, 0.14, 0.3, carbon, i * 0.2, -0.22, -2.12); // diffuser
+      t.cyl(0.08, 0.09, 0.14, s.chrome, 0, 0.05, -2.24, Math.PI / 2); t.box(1.3, 0.025, 0.03, k.brake, 0, 0.36, -2.21);
+      t.box(0.5, 0.02, 0.4, k.accent, 0, 0.33, 1.25, -0.08);
+      arches(k, k.paint, 1.03, 0.44, [FRONT, REAR], 0.025);
     },
   },
   {
-    id: 'rocket', name: 'Rocket Car', price: 7000, paintable: true, desc: 'Land-speed streamliner with afterburner and stabiliser fins.', wheels: { front: 0.8, rear: 1.0, width: 0.9, rim: 'slick', rimColor: 0xc9ccd0 },
-    build: k => {
-      const t = tools(k), s = stock(k), flame = k.mat(0xff7a12, { glow: 1.6, alpha: 0.85 }), hot = k.mat(0xfff0a8, { glow: 2 });
-      t.loft([{ z: -2.05, w: 0.5, lo: -0.14, hi: 0.86, n: 2 }, { z: -1.6, w: 0.56, lo: -0.22, hi: 0.94, n: 2.1 }, { z: -0.4, w: 0.58, lo: -0.28, hi: 0.96, n: 2.2 }, { z: 0.8, w: 0.5, lo: -0.26, hi: 0.78, n: 2.1 }, { z: 1.7, w: 0.3, lo: -0.18, hi: 0.4, n: 2 }, { z: 2.3, w: 0.1, lo: -0.06, hi: 0.14, n: 2 }, { z: 2.5, w: 0.02, lo: 0.02, hi: 0.06, n: 2 }], k.paint, 44);
-      t.loft([{ z: 0.0, w: 0.2, lo: 0.8, hi: 0.95, n: 2.2 }, { z: 0.35, w: 0.3, lo: 0.6, hi: 1.12, n: 2.2 }, { z: 0.8, w: 0.27, lo: 0.5, hi: 0.98, n: 2.2 }, { z: 1.25, w: 0.12, lo: 0.45, hi: 0.66, n: 2 }], s.glass, 32);
-      for (const z of [-1.0, -0.2]) t.loft([{ z: z - 0.06, w: 0.575, lo: -0.27, hi: 0.955, n: 2.15 }, { z: z + 0.06, w: 0.58, lo: -0.275, hi: 0.96, n: 2.15 }], s.white, 44).scale.setScalar(1.012);
-      t.cyl(0.4, 0.5, 0.4, s.steel, 0, 0.36, -2.2, Math.PI / 2, 0, 32); t.cyl(0.36, 0.36, 0.42, s.trim, 0, 0.36, -2.205, Math.PI / 2, 0, 32); for (let i = 0; i < 12; i++) t.box(0.03, 0.05, 0.3, s.trim, Math.cos(i * 0.5236) * 0.44, 0.36 + Math.sin(i * 0.5236) * 0.44, -2.25);
-      t.both(d => { t.box(0.9, 0.035, 0.5, k.paint, d * 0.8, 0.2, -1.45, 0, d * 0.35, d * -0.25); t.ball(0.2, s.trim, d * 0.62, 0.3, 0.35, 0.5, 1, 1.3); t.box(0.03, 0.16, 0.03, k.brake, d * 1.2, 0.1, -1.7); t.box(0.5, 0.06, 0.12, s.steel, d * 0.6, AXLE, FRONT); t.box(0.5, 0.06, 0.12, s.steel, d * 0.62, AXLE, REAR); });
-      t.loft([{ z: -2.1, w: 0.03, lo: 0.8, hi: 1.75, n: 3 }, { z: -1.75, w: 0.045, lo: 0.8, hi: 1.75, n: 3 }, { z: -1.0, w: 0.03, lo: 0.8, hi: 1.0, n: 3 }], k.paint, 20); t.cyl(0.02, 0.02, 0.5, s.chrome, 0, 0.04, 2.7, Math.PI / 2);
-      const f1 = live(t.cone(0.34, 1.3, flame, 0, 0.36, -3.0, -Math.PI / 2, 0, 24)), f2 = live(t.cone(0.2, 0.9, hot, 0, 0.36, -2.85, -Math.PI / 2, 0, 24)); f1.castShadow = f2.castShadow = false;
-      k.anim(q => { f1.scale.set(1, 0.85 + Math.abs(Math.sin(q * 23)) * 0.4, 1); f2.scale.set(1, 0.8 + Math.abs(Math.sin(q * 31)) * 0.5, 1); });
-    },
-  },
-  {
-    id: 'aurora', name: 'Aurora GT', price: 0, supporter: true, paintable: true, desc: 'Low mid-engine coupe with an underglow that shifts colour.', wheels: { out: 0.06, width: 1.25, rim: 'multi', rimColor: 0x1c1e22 },
+    id: 'aurora', name: 'Aurora GT', price: 0, supporter: true, paintable: true, desc: 'Low coupe with colour-shifting underglow. Supporter thank-you: drives like the Dart GTI.', wheels: { out: 0.06, width: 1.25, rim: 'multi', rimColor: 0x1c1e22 },
+    stats: { speed: 5, accel: 6, boost: 4, grip: 6, handling: 7, drift: 5 }, sound: 'turbo', kind: 'Supporter car',
     build: k => {
       const t = tools(k), s = stock(k), carbon = k.mat(0x15171a, { metal: 0.4, rough: 0.3, coat: 0.7 });
       t.loft([{ z: -2.15, w: 0.8, lo: -0.06, hi: 0.42, n: 5 }, { z: -2.0, w: 0.9, lo: -0.24, hi: 0.5, n: 5 }, { z: -1.1, w: 0.94, lo: -0.28, hi: 0.52, n: 4.6, top: 0.9 }, { z: 0.2, w: 0.92, lo: -0.28, hi: 0.4, n: 4.4, top: 0.9 }, { z: 1.2, w: 0.9, lo: -0.27, hi: 0.26, n: 4, top: 0.92 }, { z: 1.95, w: 0.82, lo: -0.24, hi: 0.08, n: 3.6 }, { z: 2.2, w: 0.68, lo: -0.2, hi: -0.04, n: 3 }], k.paint, 48);
@@ -391,7 +528,8 @@ export const SHOP_CARS: ShopCar[] = [
     },
   },
   {
-    id: 'goldrally', name: 'Golden Stage', price: 0, supporter: true, paintable: false, desc: 'The stage rally car in polished gold, with gold rims.', wheels: { out: 0.13, width: 1.15, rim: 'five', rimColor: 0xe8c45a },
+    id: 'goldrally', name: 'Golden Stage', price: 0, supporter: true, paintable: false, desc: 'The stage rally car in polished gold. Supporter thank-you: drives like the Dart GTI.', wheels: { out: 0.13, width: 1.15, rim: 'five', rimColor: 0xe8c45a },
+    stats: { speed: 5, accel: 6, boost: 4, grip: 6, handling: 7, drift: 5 }, sound: 'turbo', kind: 'Supporter car',
     build: k => {
       const gold = k.mat(0xe2b54b, { metal: 1, rough: 0.22 });
       const rally = SHOP_CARS.find(c => c.id === 'rally')!;
@@ -399,7 +537,8 @@ export const SHOP_CARS: ShopCar[] = [
     },
   },
   {
-    id: 'woodie', name: 'Surf Woodie', price: 0, supporter: true, paintable: true, desc: 'Classic estate with wood panels and a board on the roof.', wheels: { out: 0.05, rim: 'steel', whitewall: true, rimColor: 0xd9dde2 },
+    id: 'woodie', name: 'Surf Woodie', price: 0, supporter: true, paintable: true, desc: 'Classic estate with wood panels and a board. Supporter thank-you: drives like the Pip.', wheels: { out: 0.05, rim: 'steel', whitewall: true, rimColor: 0xd9dde2 },
+    stats: { speed: 4, accel: 4, boost: 3, grip: 5, handling: 5, drift: 4 }, sound: 'small', kind: 'Supporter car',
     build: k => {
       const t = tools(k), s = stock(k), wood = k.mat(0x9a5f30, { rough: 0.55, coat: 0.6 }), trimWood = k.mat(0xe2c79a, { rough: 0.5, coat: 0.5 });
       t.loft([{ z: -2.1, w: 0.82, lo: -0.18, hi: 0.5, n: 5 }, { z: -1.95, w: 0.88, lo: -0.27, hi: 0.56, n: 5.5 }, { z: 0.9, w: 0.88, lo: -0.27, hi: 0.54, n: 5.5 }, { z: 1.7, w: 0.86, lo: -0.25, hi: 0.44, n: 4.6, top: 0.95 }, { z: 2.08, w: 0.78, lo: -0.18, hi: 0.3, n: 3.8 }], k.paint, 44);
@@ -481,6 +620,7 @@ export function fuse(root: THREE.Object3D) {
     root.add(mesh);
   }
 }
+const w2 = (h: { w: number }) => h.w * 1.6;
 const live = <T extends THREE.Object3D>(o: T): T => { o.userData.live = true; return o; };
 
 export const shopCar = (id: string): ShopCar | undefined => SHOP_CARS.find(c => c.id === id);

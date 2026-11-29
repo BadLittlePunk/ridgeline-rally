@@ -1,16 +1,16 @@
 // DOM user interface: menus, modals, garage, HUD, results, replay controls, toasts.
 import { Game, State, fmtTime, todayKey, dailySeed, dailyNumber, biomeForSeed, Mode } from '../game/game';
-import { store, ACHIEVEMENTS, BODIES, WHEELS, TRAILS, ACCESSORIES, PAINTS, isUnlocked, Item } from '../game/storage';
+import { store, ACHIEVEMENTS, TRAILS, PAINTS, isUnlocked, Item } from '../game/storage';
 import { net, hub, records, RoomInfo, BoardEntry, HubTrack, RecordEvent } from '../game/net';
 import type { FinishInfo } from '../game/game';
 import { levelOf, xpForLevel, weeklySeed, weekKey, TUTORIAL_TRACK } from '../game/features';
-import { STRIPES, STICKERS, CLASS_REQ, reqLabel, buyCar, ownsCar, addCash, FINISHES, RIM_STYLES, RIM_COLORS, GLOWS, GLOW_REQ, refundNotice } from '../game/storage';
+import { reqLabel, buyCar, ownsCar, addCash, FINISHES, RIM_STYLES, RIM_COLORS, GLOWS, GLOW_REQ, refundNotice } from '../game/storage';
 import { SHOP_CARS, ShopBody, shopCar } from '../vehicle/shopCars';
 
 const medalDot = (m: number) => m ? `<i class="medal m${m}" title="${['', 'Bronze', 'Silver', 'Gold', 'Author'][m]}"></i>` : '';
 const star = '<i class="sup" title="Supporter" aria-label="Supporter"></i>';
 const money = (n: number) => '$' + Math.round(n).toLocaleString();
-import { CAR_CLASSES, CarClass } from '../vehicle/physics';
+import { STAT_NAMES, CarStats } from '../vehicle/physics';
 import type { PhotoMode } from '../game/photo';
 import type { TrackEditor } from '../editor/editor';
 import { savedTracks, decodeTrack, trackSeed } from '../editor/tracks';
@@ -20,6 +20,20 @@ const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getEleme
 const esc = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 
 const ordinal = (n: number) => n + (n % 10 === 1 && n % 100 !== 11 ? 'st' : n % 10 === 2 && n % 100 !== 12 ? 'nd' : n % 10 === 3 && n % 100 !== 13 ? 'rd' : 'th');
+
+/** Six stat bars; with `vs`, shows how much better or worse than that car each stat is. */
+function statBars(st: CarStats, vs?: CarStats) {
+  return '<div class="stat-bars">' + STAT_NAMES.map(([k, label]) => {
+    const v = st[k], d = vs ? v - vs[k] : 0;
+    const delta = !vs || d === 0 ? '' : `<em class="${d > 0 ? 'up' : 'down'}">${d > 0 ? '+' : ''}${d}</em>`;
+    const ghost = vs && d < 0 ? `<i class="was" style="width:${vs[k] * 10}%"></i>` : '';
+    const gain = vs && d > 0 ? `<i class="gain" style="left:${vs[k] * 10}%;width:${d * 10}%"></i>` : '';
+    return `<div class="stat"><span>${label}</span><div class="bar">${ghost}<i class="val" style="width:${(vs && d > 0 ? vs[k] : v) * 10}%"></i>${gain}</div><b>${v}</b>${delta}</div>`;
+  }).join('') + '</div>';
+}
+const statTotal = (s: CarStats) => STAT_NAMES.reduce((n, [k]) => n + s[k], 0);
+/** the car's two best stats, e.g. "Drift 10 · Handling 7" */
+const statSummary = (s: CarStats) => [...STAT_NAMES].sort((a, b) => s[b[0]] - s[a[0]]).slice(0, 2).map(([k, l]) => `${l} ${s[k]}`).join(' · ');
 
 export class UI {
   private screens = ['menu', 'modal', 'garage', 'hud', 'pause', 'results', 'replayBar', 'lobby', 'loading', 'editor', 'shop'];
@@ -297,7 +311,7 @@ export class UI {
     const base = seed.replace(/^drift:/, '').replace(/:(muscle|buggy)$/, '');
     const cls = /:(muscle|buggy)$/.exec(seed)?.[1];
     let n = base.startsWith('daily-') ? `Daily #${dailyNumber(base.slice(6))}` : base.startsWith('weekly-') ? 'the Weekly' : base === this.game.seed ? this.game.label : 'a track you raced';
-    if (cls) n += ` (${CAR_CLASSES[cls as CarClass].name})`;
+    if (cls) n += ` (old ${cls} board)`;
     return n;
   }
 
@@ -420,7 +434,7 @@ export class UI {
     const isDaily = base.startsWith('daily-');
     const isDrift = seed.startsWith('drift:');
     const cls = seed.match(/:(muscle|buggy)$/)?.[1];
-    const title = (isDrift ? 'Drift scores' : 'Leaderboard') + ' · ' + (isDaily ? `#${dailyNumber(base.slice(6))}` : base.startsWith('weekly-') ? 'Weekly ' + base.slice(12) : g.label || base) + (cls ? ` · ${CAR_CLASSES[cls as CarClass].name}` : '');
+    const title = (isDrift ? 'Drift scores' : 'Leaderboard') + ' · ' + (isDaily ? `#${dailyNumber(base.slice(6))}` : base.startsWith('weekly-') ? 'Weekly ' + base.slice(12) : g.label || base) + (cls ? ` · old ${cls} board` : '');
     const canReplay = !isDrift && !cls && (isDaily || base.startsWith('weekly-') || base === g.seed);
     this.openModal(title, `${canReplay ? '<button class="btn primary sc-open" id="boardReplay"><svg class="i" aria-hidden="true"><use href="#i-play"/></svg>Watch the top 100 replay</button>' : ''}<div class="tabs" id="boardTabs"><button class="on" data-bt="all">Global</button><button data-bt="friends">Friends</button><button data-bt="clubs">Clubs</button></div><div id="boardList"><div class="note">Loading…</div></div>`);
     const rb = document.getElementById('boardReplay');
@@ -719,19 +733,19 @@ export class UI {
       return `<div class="gitem ${it.id === cur ? 'on' : ''} ${ok ? '' : 'locked'}" data-k="${key}" data-v="${it.id}" data-ok="${ok}">${ok ? '' : ''}${it.name}${ok ? '' : `<small>Unlock: ${reqLabel(it.req, reqName)}</small>`}</div>`;
     }).join('');
     switch (this.gtab) {
-      case 'class': body.innerHTML = (Object.keys(CAR_CLASSES) as CarClass[]).map(c => {
-        const ok = isUnlocked(CLASS_REQ[c]);
-        return `<div class="gitem class-card ${p.carClass === c ? 'on' : ''} ${ok ? '' : 'locked'}" data-k="carClass" data-v="${c}" data-ok="${ok}">${ok ? '' : ''}${CAR_CLASSES[c].name}<small>${CAR_CLASSES[c].desc}${ok ? '' : ' · Unlock: ' + reqLabel(CLASS_REQ[c], reqName)}</small></div>`;
-      }).join(''); break;
-      case 'livery': body.innerHTML = `<div class="label" style="grid-column:span 2">Stripes</div>` + items(STRIPES, look.stripe ?? 'none', 'stripe')
-        + `<div class="label" style="grid-column:span 2">Stripe colour</div><div class="swatch-grid">` + PAINTS.map(c => swatch('color2', c, c === look.color2)).join('') + '</div>'
-        + `<div class="label" style="grid-column:span 2">Sticker</div>` + items(STICKERS, look.sticker ?? 'none', 'sticker')
-        + `<div class="field" style="grid-column:span 2">Door number (blank for none)<input type="text" id="gNumber" maxlength="2" value="${(look.number ?? -1) >= 0 ? look.number : ''}" /></div>`; break;
-      case 'body': body.innerHTML = items([...BODIES, ...SHOP_CARS.filter(c => ownsCar(c.id)).map(c => ({ id: c.id, name: c.name }))], look.body, 'body'); break;
+      case 'livery': body.innerHTML = `<div class="label" style="grid-column:span 2">Accent colour</div><div class="swatch-grid">` + PAINTS.map(c => swatch('color2', c, c === look.color2)).join('') + '</div>'
+        + `<div class="note" style="grid-column:span 2">Used for racing stripes and trim on cars that have them (Vulcan V8, Apex R, Kaze S, Stage Rally).</div>`; break;
+      case 'body': {
+        const mine = SHOP_CARS.filter(c => ownsCar(c.id));
+        const cur = shopCar(look.body) ?? mine[0];
+        body.innerHTML = `<div class="car-card" style="grid-column:span 2"><div class="car-title"><b>${esc(cur.name)}</b><small>${esc(cur.kind)}</small></div>${statBars(cur.stats)}</div>`
+          + mine.map(c => `<div class="gitem car-pick ${c.id === look.body ? 'on' : ''}" data-k="body" data-v="${c.id}" data-ok="true">${esc(c.name)}<small>${esc(c.kind)} · ${statSummary(c.stats)}</small></div>`).join('')
+          + `<div class="note" style="grid-column:span 2">Want more? Buy cars in the shop: every car has its own speed, grip and drift.</div>`;
+        break;
+      }
       case 'wheels': {
-        const shopBody = !!shopCar(look.body);
         const hidden = shopCar(look.body)?.wheels?.hidden;
-        body.innerHTML = (shopBody ? (hidden ? '<div class="note" style="grid-column:span 2">This car has no visible wheels.</div>' : `<div class="label" style="grid-column:span 2">Rim design</div>` + items(RIM_STYLES, look.rimStyle ?? 'default', 'rimStyle')) : items(WHEELS, look.wheels, 'wheels'))
+        body.innerHTML = (hidden ? '<div class="note" style="grid-column:span 2">This car has no visible wheels.</div>' : `<div class="label" style="grid-column:span 2">Rim design</div>` + items(RIM_STYLES, look.rimStyle ?? 'default', 'rimStyle'))
           + (hidden ? '' : `<div class="label" style="grid-column:span 2">Rim colour</div><div class="swatch-grid"><div class="gitem ${look.rimColor == null ? 'on' : ''}" data-k="rimColor" data-v="" data-ok="true">Stock</div>` + RIM_COLORS.map(c => swatch('rimColor', c, look.rimColor === c)).join('') + '</div>');
         break;
       }
@@ -739,8 +753,7 @@ export class UI {
       case 'accessory': {
         const glowOk = isUnlocked(GLOW_REQ);
         body.innerHTML = `<div class="label" style="grid-column:span 2">Underglow${glowOk ? '' : ` <small class="muted">· ${reqLabel(GLOW_REQ, reqName)}</small>`}</div><div class="swatch-grid"><div class="gitem ${!look.glow ? 'on' : ''}" data-k="glow" data-v="" data-ok="true">Off</div>`
-          + GLOWS.map(c => `<div class="gitem ${look.glow === c ? 'on' : ''} ${glowOk ? '' : 'locked'}" data-k="glow" data-v="${c}" data-ok="${glowOk}"><div class="swatch glow" style="height:26px;background:#${c.toString(16).padStart(6, '0')};box-shadow:0 0 12px #${c.toString(16).padStart(6, '0')}"></div></div>`).join('') + '</div>'
-          + (shopCar(look.body) ? '' : `<div class="label" style="grid-column:span 2">Roof & bumper extras</div>` + items(ACCESSORIES, look.accessory, 'accessory'));
+          + GLOWS.map(c => `<div class="gitem ${look.glow === c ? 'on' : ''} ${glowOk ? '' : 'locked'}" data-k="glow" data-v="${c}" data-ok="${glowOk}"><div class="swatch glow" style="height:26px;background:#${c.toString(16).padStart(6, '0')};box-shadow:0 0 12px #${c.toString(16).padStart(6, '0')}"></div></div>`).join('') + '</div>';
         break;
       }
       case 'paint': body.innerHTML = `<div class="label" style="grid-column:span 2">Finish</div>` + items(FINISHES, look.finish ?? 'gloss', 'finish')
@@ -752,7 +765,6 @@ export class UI {
     body.querySelectorAll<HTMLElement>('[data-k]').forEach(el => el.onclick = () => {
       if (el.dataset.ok !== 'true') { this.toast('Locked', 'Earn the award to unlock this item'); return; }
       const k = el.dataset.k!, v = el.dataset.v!;
-      if (k === 'carClass') { p.carClass = v as CarClass; store.saveProfile(); this.game.phys?.setClass(p.carClass); this.game.audio.setClass(p.carClass); this.toast(`${CAR_CLASSES[p.carClass].name} selected`, 'Records and leaderboards are kept separately for each class'); this.renderGarage(); return; }
       if (['paint', 'color2', 'rimColor', 'glow'].includes(k)) { if (v === '') delete (look as any)[k]; else (look as any)[k] = +v; }
       else if ((k === 'rimStyle' && v === 'default') || (k === 'finish' && v === 'gloss')) delete (look as any)[k];
       else (look as any)[k] = v;
@@ -764,7 +776,7 @@ export class UI {
     if (pick) { pick.oninput = () => { look.paint = parseInt(pick.value.slice(1), 16); this.game.rebuildCar(); }; pick.onchange = () => { store.saveProfile(); this.renderGarage(); }; }
     const num = document.getElementById('gNumber') as HTMLInputElement | null;
     if (num) num.onchange = () => { const n = parseInt(num.value, 10); look.number = Number.isFinite(n) ? Math.max(0, Math.min(99, n)) : -1; store.saveProfile(); this.game.rebuildCar(); };
-    $('garageNote').textContent = `Level ${levelOf(p.xp)} · ${p.xp} XP — cosmetics never change handling. Car classes drive differently and race on their own leaderboards.`;
+    $('garageNote').textContent = `Level ${levelOf(p.xp)} · ${p.xp} XP · Each car has its own stats; paint, rims and extras are looks only.`;
   }
 
   // ------------------------------------------------------------------ shop
@@ -777,13 +789,18 @@ export class UI {
     list.innerHTML = SHOP_CARS.filter(c => !IS_CRAZYGAMES || !c.supporter || ownsCar(c.id)).map(c => {
       const have = ownsCar(c.id);
       const tag = have ? (p.look.body === c.id ? 'Driving' : 'Owned') : c.supporter ? 'Supporter thank-you' : money(c.price);
-      return `<button class="sitem ${c.id === this.shopSel ? 'on' : ''} ${c.supporter ? 'supp' : ''} ${have ? 'have' : c.supporter || p.cash < c.price ? 'poor' : ''}" data-car="${c.id}">${c.name}<small>${tag}</small></button>`;
+      const tier = `<i class="tier" style="width:${Math.round(statTotal(c.stats) / 60 * 100)}%"></i>`;
+      return `<button class="sitem ${c.id === this.shopSel ? 'on' : ''} ${c.supporter ? 'supp' : ''} ${have ? 'have' : c.supporter || p.cash < c.price ? 'poor' : ''}" data-car="${c.id}">${c.name}<small>${tag}</small>${tier}</button>`;
     }).join('');
     list.scrollTop = top;
     list.querySelectorAll<HTMLElement>('[data-car]').forEach(b => b.onclick = () => { this.shopSel = b.dataset.car as ShopBody; this.renderShop(); });
     const owned = ownsCar(car.id), driving = p.look.body === car.id;
     $('shopName').textContent = car.name;
     $('shopDesc').textContent = car.desc + (car.paintable ? ' Takes your paint colour.' : '');
+    let st = document.getElementById('shopStats');
+    if (!st) { st = document.createElement('div'); st.id = 'shopStats'; st.className = 'shop-stats'; $('shopList').insertAdjacentElement('afterend', st); }
+    const mine = shopCar(p.look.body) ?? shopCar('pip')!;
+    st.innerHTML = `<div class="car-title"><b>${esc(car.kind)}</b><small>${car.id !== mine.id ? `vs your ${esc(mine.name)}: <span class="up">green</span> = better, <span class="down">red</span> = worse` : 'the car you drive'}</small></div>` + statBars(car.stats, car.id !== mine.id ? mine.stats : undefined);
     $('shopTest').classList.toggle('hidden', owned);
     const buy = $<HTMLButtonElement>('shopBuy');
     buy.disabled = driving || (!owned && !car.supporter && p.cash < car.price);

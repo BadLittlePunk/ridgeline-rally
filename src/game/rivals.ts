@@ -13,8 +13,8 @@ interface RivalDef { name: string; look: CarLook; pace: number; color: string }
 
 const DEFS: RivalDef[] = [
   { name: 'Kestrel', pace: 1.06, color: '#ff8a7a', look: { ...DEFAULT_LOOK, body: 'rally' as BodyKind, paint: 0x2f6fdf, color2: 0xf4f1e8, stripe: 'racing', number: 3 } },
-  { name: 'Juno', pace: 1.2, color: '#ffd36b', look: { ...DEFAULT_LOOK, body: 'coupe', paint: 0x23a36b, color2: 0x101418, stripe: 'twotone', number: 8 } },
-  { name: 'Marlow', pace: 1.4, color: '#9fd8ff', look: { ...DEFAULT_LOOK, body: 'wagon', paint: 0xe9e4d8, color2: 0xd8322a, stripe: 'side', number: 21 } },
+  { name: 'Juno', pace: 1.2, color: '#ffd36b', look: { ...DEFAULT_LOOK, body: 'dart', paint: 0x23a36b, color2: 0x101418, stripe: 'twotone', number: 8 } },
+  { name: 'Marlow', pace: 1.4, color: '#9fd8ff', look: { ...DEFAULT_LOOK, body: 'haul', paint: 0xe9e4d8, color2: 0xd8322a, stripe: 'side', number: 21 } },
 ];
 
 class Rival {
