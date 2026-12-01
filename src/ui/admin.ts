@@ -80,7 +80,7 @@ async function render(host: AdminHost, body: HTMLElement) {
         <div class="adm-row head"><span></span>${STAT_NAMES.map(([, l]) => `<span>${l.slice(0, 5)}</span>`).join('')}</div>
         <div class="adm-row" id="admMine"><span>Your stats</span>${STAT_NAMES.map(([k]) => `<input type="number" min="1" max="30" step="1" data-k="${k}" value="${myStats[k]}" />`).join('')}</div>
         <div class="btn-row"><button class="btn primary" id="admSaveMine">Save for my car only</button><button class="btn" id="admClearMine">Clear</button></div>
-        <div class="note left">Only changes your own car on your save. Times set with custom stats are not saved or sent to leaderboards.</div></div>
+        <div class="note left">Only changes your own car on your save. Times set with it count for records and leaderboards like any other run.</div></div>
       <div class="note left">Below: changes for <b>every player</b> (they load them next time they open the game). 1 to 30 each; the normal range is 1 to 10.</div>
       <div class="admin-cars"><div class="adm-row head"><span>Car</span>${STAT_NAMES.map(([, l]) => `<span>${l.slice(0, 5)}</span>`).join('')}<span>Price</span></div>
       ${cars.map(c => `<div class="adm-row" data-car="${c.id}"><span title="${esc(c.kind)}">${esc(c.name)}${carOverrides[c.id] ? ' <em>*</em>' : ''}</span>${STAT_NAMES.map(([k]) => `<input type="number" min="1" max="30" step="1" data-k="${k}" value="${c.stats[k]}" />`).join('')}<input type="number" min="0" step="100" data-k="price" value="${c.price}" class="price" /></div>`).join('')}</div>
@@ -103,7 +103,7 @@ async function render(host: AdminHost, body: HTMLElement) {
       const row = document.getElementById('admMine')!;
       const stats = Object.fromEntries(STAT_NAMES.map(([k]) => [k, Math.max(1, Math.min(30, Math.round(Number((row.querySelector(`[data-k="${k}"]`) as HTMLInputElement).value)) || 1))])) as unknown as CarStats;
       (store.profile.adminStats ??= {})[mine.id] = stats; store.saveProfile(); host.refreshCar();
-      host.toast(`Custom stats on your ${mine.name}`, 'Only your car; these times stay off the leaderboards'); refresh();
+      host.toast(`Custom stats on your ${mine.name}`, 'Only your car; your times with it count for records'); refresh();
     };
     document.getElementById('admClearMine')!.onclick = () => {
       if (store.profile.adminStats) delete store.profile.adminStats[mine.id];

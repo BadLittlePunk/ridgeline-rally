@@ -550,8 +550,8 @@ export class Game {
       const score = this.drift.score;
       p.bestDrift = Math.max(p.bestDrift, score);
       const prevBest = store.record(key)?.best ?? 0;
-      if (score > prevBest && !this.customStats) store.setRecord(key, { best: score, splits: [], date: run.date! });
-      const res = this.customStats ? { rank: null, total: 0, best: null } : await hub.submitScore(key, score);
+      if (score > prevBest) store.setRecord(key, { best: score, splits: [], date: run.date! });
+      const res = await hub.submitScore(key, score);
       drift = { score, rank: res.rank, total: res.total, best: res.best, pb: Math.max(prevBest, score) };
     }
 
@@ -569,17 +569,15 @@ export class Game {
 
     if (drift) { this.ui.finished({ time, pb: null, newPB: drift.score >= drift.pb, rank: drift.rank, total: drift.total, wr: null, submitted: true, cash, medal, medals, xp, levelUp, drift }); return; }
 
-    const custom = !!this.customStats;
-    if (custom) this.ui.toast('Custom admin stats', 'This time is not saved or submitted to the leaderboard');
     const rec = store.record(key);
-    const newPB = !custom && (!rec || time < rec.best);
+    const newPB = !rec || time < rec.best;
     if (newPB) {
       store.setRecord(key, { best: time, splits: run.splits, date: run.date! });
       store.setGhost(key, run);
     }
     const pb = newPB ? time : rec?.best ?? time;
     let rank: number | null = null, total = 0, wr: number | null = null, submitted = false;
-    if (this.mode !== 'practice' && this.mode !== 'tutorial' && !custom) {
+    if (this.mode !== 'practice' && this.mode !== 'tutorial') {
       const res = await net.submit(newPB ? run : { ...run, time: pb, frames: store.ghost(key)?.frames ?? run.frames, splits: rec?.splits ?? run.splits });
       rank = res.rank; total = res.total; wr = res.wr; submitted = true;
       if (res.wr != null && res.wrName) { this.record = { name: res.wrName, time: res.wr, id: rank === 1 ? store.profile.id : this.record?.id ?? '' }; this.ui.record(this.record); }
