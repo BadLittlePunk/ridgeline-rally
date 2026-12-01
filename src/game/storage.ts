@@ -43,9 +43,12 @@ export interface Record_ { best: number; splits: number[]; date: string; }
 
 const K = (s: string) => 'ridgeline:' + s;
 const load = <T>(k: string, d: T): T => { try { const v = localStorage.getItem(K(k)); return v ? { ...d, ...JSON.parse(v) } : d; } catch { return d; } };
+/** called after the profile, settings or tracks are saved (cloud sync hooks in here) */
+export const saveListeners: (() => void)[] = [];
 const save = (k: string, v: unknown) => {
   const json = JSON.stringify(v);
   try { localStorage.setItem(K(k), json); } catch { /* quota */ }
+  if (k === 'profile' || k === 'settings') for (const f of saveListeners) f();
   portal.save(K(k), json); // CrazyGames cloud save (does nothing on the website)
 };
 

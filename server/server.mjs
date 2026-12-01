@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import { WebSocketServer } from 'ws';
 import { checkCode } from './supporters.mjs';
+import crypto from 'node:crypto';
 
 // Supporter settings (set on Render): where the support button goes, and the secret behind the codes.
 const SUPPORT_URL = /^https:\/\//.test(process.env.SUPPORT_URL || '') ? process.env.SUPPORT_URL : '';
@@ -23,7 +24,7 @@ const DATA_DIR = path.join(__dirname, 'data');
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 
 // ------------------------------------------------------------------ persistence
-let db = { runs: {}, scores: {}, tracks: {}, supporters: {}, codes: {} }; // supporters[playerId], codes[code] = [playerIds]
+let db = { runs: {}, scores: {}, tracks: {}, supporters: {}, codes: {}, admin: { cars: {}, gifts: {}, announce: '' }, cloud: {} }; // supporters[playerId], codes[code] = [playerIds]
  // runs[seed][id], scores[seed][id], tracks[trackId]
 const pending = new Set(); // "seed\u0000id" keys waiting to be written
 const markDirty = (seed, id) => pending.add(seed + '\u0000' + id);
@@ -44,11 +45,13 @@ async function initStorage() {
       if (r.k === 'meta:supporters') { db.supporters = r.v.supporters || {}; db.codes = r.v.codes || {}; }
       else if (r.k.startsWith('scores:')) db.scores[r.k.slice(7)] = r.v;
       else if (r.k.startsWith('track:')) db.tracks[r.k.slice(6)] = r.v;
+      else if (r.k === 'meta:admin') db.admin = { cars: {}, gifts: {}, announce: '', ...r.v };
+      else if (r.k.startsWith('cloud:')) db.cloud[r.k.slice(6)] = r.v;
     }
     console.log(`Storage: Postgres (${rows.length} runs loaded)`);
   } else {
     fs.mkdirSync(DATA_DIR, { recursive: true });
-    try { db = { runs: {}, scores: {}, tracks: {}, supporters: {}, codes: {}, ...JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) }; } catch { /* fresh */ }
+    try { db = { runs: {}, scores: {}, tracks: {}, supporters: {}, codes: {}, admin: { cars: {}, gifts: {}, announce: '' }, cloud: {}, ...JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) }; } catch { /* fresh */ }
     console.log('Storage: local JSON file (records reset if the host wipes its disk; set DATABASE_URL for Postgres)');
   }
 }
@@ -61,7 +64,7 @@ async function flush() {
   pendingKV.clear();
   if (pool) {
     for (const k of kvKeys) {
-      const v = k === 'meta:supporters' ? { supporters: db.supporters, codes: db.codes } : k.startsWith('scores:') ? db.scores[k.slice(7)] : db.tracks[k.slice(6)];
+      const v = k === 'meta:supporters' ? { supporters: db.supporters, codes: db.codes } : k === 'meta:admin' ? db.admin : k.startsWith('cloud:') ? db.cloud[k.slice(6)] : k.startsWith('scores:') ? db.scores[k.slice(7)] : db.tracks[k.slice(6)];
       if (!v) continue;
       try { await pool.query('INSERT INTO kv (k, v) VALUES ($1, $2) ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v', [k, v]); }
       catch (e) { console.error('db write failed', e.message); pendingKV.add(k); }
@@ -136,6 +139,40 @@ function send(res, code, obj) {
 const redeemFails = new Map(); // player -> failed code attempts (cleared hourly)
 setInterval(() => redeemFails.clear(), 3600 * 1000).unref();
 
+// ------------------------------------------------------------------ admin + accounts
+// The admin code lives only on the server (env ADMIN_CODE), never in the game files. Wrong guesses are rate limited.
+const ADMIN_CODE = String(process.env.ADMIN_CODE || '');
+const GOOGLE_CLIENT_ID = String(process.env.GOOGLE_CLIENT_ID || '');
+const TOKEN_KEY = process.env.SUPPORTER_SECRET || process.env.ADMIN_CODE || crypto.randomBytes(32).toString('hex');
+const sign = (kind, subject, hours) => { const exp = Date.now() + hours * 3600e3, body = `${kind}.${subject}.${exp}`; return body + '.' + crypto.createHmac('sha256', TOKEN_KEY).update(body).digest('base64url'); };
+const verify = (kind, token) => {
+  const parts = String(token || '').split('.'); if (parts.length !== 4 || parts[0] !== kind) return null;
+  const body = parts.slice(0, 3).join('.'), mac = crypto.createHmac('sha256', TOKEN_KEY).update(body).digest('base64url');
+  if (mac.length !== parts[3].length || !crypto.timingSafeEqual(Buffer.from(mac), Buffer.from(parts[3]))) return null;
+  return Number(parts[2]) > Date.now() ? parts[1] : null;
+};
+const adminFails = new Map(); // ip -> { n, until }
+setInterval(() => adminFails.clear(), 3600e3).unref();
+// the last forwarded address is the one the hosting proxy saw (earlier entries can be faked)
+const clientIp = req => String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',').pop().trim();
+let globalFails = 0, globalLockUntil = 0; // 20 wrong codes in an hour from anywhere closes admin login for an hour
+setInterval(() => { globalFails = 0; }, 3600e3).unref();
+const isAdmin = req => !!ADMIN_CODE && verify('admin', req.headers['x-admin-token']) === 'admin';
+const statOk = v => Number.isInteger(v) && v >= 1 && v <= 10;
+const STAT_KEYS = ['speed', 'accel', 'boost', 'grip', 'handling', 'drift'];
+
+/** Ask Google whether an ID token is real and meant for this game. */
+async function googleUser(credential) {
+  if (!GOOGLE_CLIENT_ID || !credential) return null;
+  try {
+    const r = await fetch('https://oauth2.googleapis.com/tokeninfo?id_token=' + encodeURIComponent(credential));
+    if (!r.ok) return null;
+    const t = await r.json();
+    if (t.aud !== GOOGLE_CLIENT_ID || !t.sub || (t.email_verified !== 'true' && t.email_verified !== true)) return null;
+    return { sub: String(t.sub), name: String(t.given_name || t.name || '').slice(0, 30), picture: String(t.picture || '') };
+  } catch { return null; }
+}
+
 function readBody(req, res, fn) {
   let body = '';
   req.on('data', c => { body += c; if (body.length > 1e5) req.destroy(); });
@@ -153,11 +190,106 @@ const server = http.createServer((req, res) => {
     // the game also runs from game portals (e.g. CrazyGames), which call this API from their own site
     res.setHeader('access-control-allow-origin', '*');
     if (req.method === 'OPTIONS') {
-      res.writeHead(204, { 'access-control-allow-methods': 'GET, POST, OPTIONS', 'access-control-allow-headers': 'content-type', 'access-control-max-age': '86400' });
+      res.writeHead(204, { 'access-control-allow-methods': 'GET, POST, OPTIONS', 'access-control-allow-headers': 'content-type, x-admin-token, x-account-token', 'access-control-max-age': '86400' });
       return res.end();
     }
     if (parts[1] === 'health') return send(res, 200, { ok: true, rooms: rooms.size });
-    if (parts[1] === 'config') return send(res, 200, { supportUrl: SUPPORT_URL, redeem: !!SUPPORTER_SECRET });
+    if (parts[1] === 'config') return send(res, 200, { supportUrl: SUPPORT_URL, redeem: !!SUPPORTER_SECRET, googleClientId: GOOGLE_CLIENT_ID, announce: db.admin.announce || '', admin: !!ADMIN_CODE });
+    // car stat/price overrides set from the admin panel (applied by every client)
+    if (parts[1] === 'cars' && req.method === 'GET') return send(res, 200, db.admin.cars || {});
+    // gifts from the admin panel: a player collects (and clears) theirs
+    if (parts[1] === 'gifts' && parts[2]) {
+      const id = clean(parts[2], 64), g = db.admin.gifts[id];
+      if (g) { delete db.admin.gifts[id]; markKV('meta:admin'); }
+      return send(res, 200, g || null);
+    }
+    // ---------------- admin
+    if (parts[1] === 'admin') {
+      if (parts[2] === 'login' && req.method === 'POST') {
+        return readBody(req, res, b => {
+          if (!ADMIN_CODE) return send(res, 503, { error: 'Admin is not set up on this server (ADMIN_CODE).' });
+          const ip = clientIp(req), f = adminFails.get(ip) || { n: 0, until: 0 };
+          if (f.until > Date.now()) return send(res, 429, { error: 'Too many wrong codes. Try again in 15 minutes.' });
+          if (globalLockUntil > Date.now()) return send(res, 429, { error: 'Admin login is paused for a while after too many wrong codes.' });
+          const code = String(b.code ?? '');
+          const ok = code.length === ADMIN_CODE.length && crypto.timingSafeEqual(Buffer.from(code), Buffer.from(ADMIN_CODE));
+          if (!ok) { f.n++; if (f.n >= 5) { f.until = Date.now() + 15 * 60e3; f.n = 0; } adminFails.set(ip, f); if (++globalFails >= 20) { globalLockUntil = Date.now() + 3600e3; globalFails = 0; } return send(res, 403, { error: 'Wrong code' }); }
+          adminFails.delete(ip);
+          send(res, 200, { token: sign('admin', 'admin', 12) });
+        });
+      }
+      if (!isAdmin(req)) return send(res, 403, { error: 'Not signed in as admin' });
+      if (parts[2] === 'overview') {
+        const players = new Set(); let runsToday = 0; const today = new Date().toISOString().slice(0, 10);
+        for (const [seed, runs] of Object.entries(db.runs)) for (const r of Object.values(runs)) { players.add(r.id); if (seed.includes(today) || String(r.date || '').startsWith(today)) runsToday++; }
+        return send(res, 200, { players: players.size, runsToday, tracks: Object.keys(db.tracks).length, rooms: rooms.size, online: wss.clients.size, accounts: Object.keys(db.cloud).length, supporters: Object.keys(db.supporters).length, announce: db.admin.announce || '' });
+      }
+      if (parts[2] === 'cars' && req.method === 'POST') {
+        return readBody(req, res, b => {
+          const out = {};
+          for (const [id, o] of Object.entries(b.cars || {})) {
+            const cid = clean(id, 20); if (!cid) continue;
+            const e = {};
+            if (o.stats && STAT_KEYS.every(k => statOk(o.stats[k]))) e.stats = Object.fromEntries(STAT_KEYS.map(k => [k, o.stats[k]]));
+            if (Number.isInteger(o.price) && o.price >= 0 && o.price <= 1e6) e.price = o.price;
+            if (Object.keys(e).length) out[cid] = e;
+          }
+          db.admin.cars = out; markKV('meta:admin');
+          send(res, 200, { ok: true, cars: out });
+        });
+      }
+      if (parts[2] === 'gift' && req.method === 'POST') {
+        return readBody(req, res, b => {
+          const id = clean(b.id, 64); if (!id) return send(res, 400, { error: 'Missing player' });
+          const g = db.admin.gifts[id] || { cash: 0, cars: [], note: '' };
+          g.cash = Math.min(1e7, g.cash + Math.max(0, Math.round(Number(b.cash) || 0)));
+          for (const c of Array.isArray(b.cars) ? b.cars : []) { const cid = clean(c, 20); if (cid && !g.cars.includes(cid)) g.cars.push(cid); }
+          g.note = String(b.note ?? '').replace(/[<>]/g, '').slice(0, 80);
+          db.admin.gifts[id] = g; markKV('meta:admin');
+          send(res, 200, { ok: true, gift: g });
+        });
+      }
+      if (parts[2] === 'announce' && req.method === 'POST') {
+        return readBody(req, res, b => { db.admin.announce = String(b.text ?? '').replace(/[<>]/g, '').slice(0, 140); markKV('meta:admin'); send(res, 200, { ok: true, announce: db.admin.announce }); });
+      }
+      if (parts[2] === 'run-delete' && req.method === 'POST') {
+        return readBody(req, res, b => {
+          const seed = clean(b.seed, 64), id = clean(b.id, 64);
+          if (!db.runs[seed]?.[id]) return send(res, 404, { error: 'No such run' });
+          delete db.runs[seed][id];
+          if (pool) pool.query('DELETE FROM runs WHERE seed = $1 AND id = $2', [seed, id]).catch(e => console.error('delete failed', e.message));
+          send(res, 200, { ok: true });
+        });
+      }
+      return send(res, 404, { error: 'unknown admin action' });
+    }
+    // ---------------- Google accounts: sign in, then cloud save
+    if (parts[1] === 'auth' && parts[2] === 'google' && req.method === 'POST') {
+      return readBody(req, res, async b => {
+        const u = await googleUser(b.credential);
+        if (!u) return send(res, 401, { error: 'Google sign-in failed' });
+        send(res, 200, { token: sign('acct', u.sub, 24 * 90), name: u.name, picture: u.picture, cloud: db.cloud[u.sub] || null });
+      });
+    }
+    if (parts[1] === 'cloud') {
+      const sub = verify('acct', req.headers['x-account-token']);
+      if (!sub) return send(res, 401, { error: 'Please sign in again' });
+      if (req.method === 'GET') return send(res, 200, db.cloud[sub] || null);
+      if (req.method === 'POST') {
+        let body = '';
+        req.on('data', c => { body += c; if (body.length > 400e3) req.destroy(); });
+        req.on('end', () => {
+          try {
+            const save = JSON.parse(body);
+            if (!save || typeof save !== 'object' || !save.profile) return send(res, 400, { error: 'bad save' });
+            db.cloud[sub] = { profile: save.profile, settings: save.settings ?? null, tracks: save.tracks ?? null, saved: Date.now() };
+            markKV('cloud:' + sub);
+            send(res, 200, { ok: true, saved: db.cloud[sub].saved });
+          } catch { send(res, 400, { error: 'bad json' }); }
+        });
+        return;
+      }
+    }
     if (parts[1] === 'supporter' && parts[2]) return send(res, 200, { supporter: !!db.supporters[clean(parts[2], 64)] });
     if (parts[1] === 'redeem' && req.method === 'POST') {
       return readBody(req, res, b => {

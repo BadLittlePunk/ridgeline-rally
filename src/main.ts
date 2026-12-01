@@ -14,6 +14,7 @@ import { PhotoMode } from './game/photo';
 import { store } from './game/storage';
 import { weekKey, weeklySeed } from './game/features';
 import { portal, IS_CRAZYGAMES } from './platform';
+import { loadCarOverrides } from './game/account';
 
 const game = new Game(document.getElementById('game') as HTMLCanvasElement);
 const ui = new UI(game);
@@ -59,6 +60,7 @@ Object.assign(window as any, { game, editor, music });
     portal.onJoinRoom(code => ui.joinRoomNow(code));
   }
   net.ping();
+  if (!IS_CRAZYGAMES) await loadCarOverrides(); // car stats/prices set from the admin panel
   const d = todayKey();
   // CrazyGames: new players go straight into the driving school (with a skip button)
   const invited = !!(portal.param('room') || portal.param('duel') || portal.param('track') || portal.instantMultiplayer);

@@ -366,3 +366,32 @@ small.by { font-size: 0.72em; opacity: 0.8; font-weight: 600; margin-left: 4px; 
 .shop-stats .car-title b { font-size: 20px; }
 .car-title small .up { color: var(--go); } .car-title small .down { color: #ff7a66; }
 .sitem { padding: 8px 12px 10px; }
+
+/* account + admin */
+.chip.account { gap: 6px; }
+.chip.account img { width: 22px; height: 22px; border-radius: 50%; }
+.chip.account span { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-box { border: 1px solid var(--line); border-radius: var(--r-s); padding: 12px; background: var(--s2); display: flex; flex-direction: column; gap: 10px; }
+.acct-row { display: flex; align-items: center; gap: 12px; }
+.acct-row img { width: 40px; height: 40px; border-radius: 50%; }
+.acct-row div { flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.acct-row small { color: var(--dim); font-size: 13px; }
+.g-btn { min-height: 44px; }
+.admin-tabs { flex-wrap: wrap; }
+.admin-body { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; }
+.admin-stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 8px; }
+.admin-stats div { background: var(--s2); border: 1px solid var(--line); border-radius: var(--r-s); padding: 10px; display: flex; flex-direction: column; }
+.admin-stats b { font: italic 700 28px/1 var(--cond); color: var(--sun); }
+.admin-stats span { font-size: 12px; color: var(--dim); }
+.admin-cars { display: flex; flex-direction: column; gap: 4px; max-height: 46vh; overflow: auto; }
+.adm-row { display: grid; grid-template-columns: 1.6fr repeat(6, 0.6fr) 0.9fr; gap: 4px; align-items: center; font-size: 13px; }
+.adm-row.head { color: var(--dim); font-size: 11px; position: sticky; top: 0; background: var(--s1, #1a1d22); }
+.adm-row span em { color: var(--sun); font-style: normal; }
+.adm-row input { width: 100%; padding: 4px; text-align: center; min-width: 0; }
+.admin-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.admin-gift { display: flex; gap: 8px; } .admin-gift > * { flex: 1; }
+.admin-list { max-height: 40vh; overflow: auto; display: flex; flex-direction: column; gap: 4px; }
+.btn.danger { border-color: rgba(255,110,90,0.6); color: #ff9a84; }
+.admin-body input[type=number], .admin-body select, .admin-gift input { background: var(--s3, #2a2f36); color: var(--snow, #f4f1e8); border: 1px solid var(--line); border-radius: 6px; padding: 5px 6px; font: 600 14px var(--body, sans-serif); }
+.adm-row input { font-variant-numeric: tabular-nums; }
+.adm-row input:focus, .admin-gift input:focus { outline: 2px solid var(--sun); outline-offset: -1px; }

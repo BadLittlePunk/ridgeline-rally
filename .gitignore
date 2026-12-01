@@ -5,3 +5,4 @@ dist-crazygames
 crazygames/*.zip
 crazygames/*.mp4
 crazygames/video/frames
+server/.env.local

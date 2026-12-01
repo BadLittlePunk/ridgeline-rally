@@ -2,6 +2,7 @@
 import type { TrackDef } from '../world/gen';
 import { hashString } from '../world/rng';
 import { portal } from '../platform';
+import { saveListeners } from '../game/storage';
 
 export interface SavedTrack { id: string; def: TrackDef; updated: number; }
 
@@ -67,6 +68,7 @@ export const savedTracks = {
     all.push({ id: nid, def: normalise(def), updated: Date.now() });
     localStorage.setItem(KEY, JSON.stringify(all));
     portal.save(KEY, JSON.stringify(all));
+    for (const f of saveListeners) f();
     return nid;
   },
   remove(id: string) {

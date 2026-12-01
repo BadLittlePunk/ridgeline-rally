@@ -15,6 +15,8 @@ import type { PhotoMode } from '../game/photo';
 import type { TrackEditor } from '../editor/editor';
 import { savedTracks, decodeTrack, trackSeed } from '../editor/tracks';
 import { api, portal, IS_CRAZYGAMES } from '../platform';
+import { logoTap, AdminHost } from './admin';
+import { serverConfig, collectGifts, account, signInWithGoogle, signOut, renderGoogleButton, pushSave } from '../game/account';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const esc = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
@@ -99,6 +101,24 @@ export class UI {
     document.querySelectorAll<HTMLElement>('[data-emote]').forEach(b => b.onclick = () => this.game.mp.emote(b.dataset.emote!));
     setInterval(() => this.updateCountdown(), 1000);
     this.watchRecords();
+    // secret admin panel: tap the menu logo five times
+    const adminHost: AdminHost = {
+      modal: (t, h) => this.openModal(t, h), close: () => this.closeModal(), toast: (t, s) => this.toast(t, s),
+      boards: () => {
+        const list = [{ label: `Daily #${dailyNumber(todayKey())}`, seed: dailySeed(todayKey()) }, { label: 'This week', seed: weeklySeed() }];
+        if (this.game.world && !list.some(b => b.seed === this.game.recSeed)) list.push({ label: this.game.label || 'Current track', seed: this.game.recSeed });
+        return list;
+      },
+      refreshCar: () => { this.game.rebuildCar(); if (this.shopOpen && this.game.state === 'garage') this.renderShop(); },
+    };
+    document.querySelector<HTMLElement>('#menu .logo')?.addEventListener('click', () => logoTap(adminHost));
+    // account chip in the menu bar
+    const chips = document.querySelector('#menu .chips');
+    if (chips && !IS_CRAZYGAMES) {
+      const b = document.createElement('button'); b.className = 'chip account'; b.id = 'menuAccount'; b.dataset.act = 'open-settings';
+      chips.insertBefore(b, chips.querySelector('[data-act="open-settings"]'));
+      this.renderAccountChip();
+    }
     if (refundNotice) setTimeout(() => this.toast('Novelty cars retired', `Refunded ${money(refundNotice!.cash)} for ${refundNotice!.cars} car${refundNotice!.cars > 1 ? 's' : ''} — check out the new ones in the shop!`), 2500);
   }
 
@@ -268,6 +288,11 @@ export class UI {
     }
     document.body.classList.toggle('is-supporter', store.profile.supporter);
     const b = await net.leaderboard(seed);
+    if (online && !IS_CRAZYGAMES) {
+      collectGifts().then(g => { if (g) { this.banner('Gift from the developer!', [g.cash ? money(g.cash) : '', ...g.cars.map(id => shopCar(id)?.name ?? id)].filter(Boolean).join(' + ') + (g.note ? ' · ' + g.note : '')); $('menuCash').textContent = money(store.profile.cash); } });
+      serverConfig(true).then(c => { const a = c?.announce; if (a && localStorage.getItem('ridgeline:seenAnnounce') !== a) { localStorage.setItem('ridgeline:seenAnnounce', a); this.banner('From the developer', a); } });
+    }
+    this.renderAccountChip();
     const top = b.entries[0];
     $('dailyWR').innerHTML = top ? `${fmtTime(top.time)} <small class="by">${esc(top.name)}${top.id === store.profile.id ? ' (you)' : ''}</small>` : '<small class="by">No record yet</small>';
     this.updateCountdown();
@@ -295,6 +320,35 @@ export class UI {
   async leaveShowcase() {
     this.game.exitShowcase();
     await this.quitToMenu();
+  }
+
+  // ------------------------------------------------------------------ Google account
+  private renderAccountChip() {
+    const el = document.getElementById('menuAccount'); if (!el) return;
+    const a = account.current;
+    el.innerHTML = a ? `${a.picture ? `<img src="${esc(a.picture)}" alt="" referrerpolicy="no-referrer" />` : ''}<span>${esc(a.name || 'Signed in')}</span>` : '<span>Sign in to save</span>';
+    el.title = a ? 'Signed in with Google: your progress is saved' : 'Sign in with Google to keep your progress on any device';
+  }
+  private async renderAccountBox() {
+    const box = document.getElementById('setAccount'); if (!box) return;
+    const a = account.current;
+    if (a) {
+      box.innerHTML = `<div class="acct-row">${a.picture ? `<img src="${esc(a.picture)}" alt="" referrerpolicy="no-referrer" />` : ''}<div><b>${esc(a.name || 'Signed in')}</b><small>Your progress is saved to your Google account and follows you to any device.</small></div><button class="btn small" id="acctOut">Sign out</button></div>`;
+      $('acctOut').onclick = () => { signOut(); this.renderAccountChip(); this.renderAccountBox(); this.toast('Signed out', 'Progress stays on this device'); };
+      return;
+    }
+    const cfg = await serverConfig();
+    if (!document.getElementById('setAccount')) return;
+    if (!cfg?.googleClientId) { box.innerHTML = '<div class="note left">Google sign-in isn\'t switched on yet.</div>'; return; }
+    box.innerHTML = '<div class="acct-row"><div><b>Keep your progress</b><small>Sign in with Google to save your cars, cash and level, and play on any device.</small></div></div><div id="gBtn" class="g-btn"></div>';
+    try {
+      await renderGoogleButton($('gBtn'), cfg.googleClientId, async credential => {
+        const r = await signInWithGoogle(credential);
+        if (r === 'error') { this.toast('Sign-in failed', 'Please try again'); return; }
+        if (r === 'loaded') { this.toast('Welcome back!', 'Loading your saved progress…'); setTimeout(() => location.reload(), 900); return; }
+        this.toast('Signed in', 'Your progress now saves to your Google account'); this.renderAccountChip(); this.renderAccountBox();
+      });
+    } catch { box.innerHTML = '<div class="note left">Could not load Google sign-in. Check your connection.</div>'; }
   }
 
   // ------------------------------------------------------------------ track records
@@ -568,6 +622,7 @@ export class UI {
   private openSettings() {
     const s = store.settings, p = store.profile;
     this.openModal('Settings', `
+      ${IS_CRAZYGAMES ? '' : '<div class="account-box" id="setAccount"><div class="note left">Checking sign-in…</div></div>'}
       <div class="field">Driver name<input type="text" id="setName" maxlength="20" value="${esc(p.name)}" /></div>
       <div class="field">Club tag (up to 5 letters — shown on leaderboards, clubs compete)<input type="text" id="setClub" maxlength="5" value="${esc(p.club)}" style="text-transform:uppercase" /></div>
       <div class="field">Weather<select id="setWeather"><option value="auto">Varies by map (rain, night, fog, snow…)</option><option value="clear">Always clear</option></select></div>
@@ -583,6 +638,7 @@ export class UI {
       <button class="btn primary" id="setSave">Save</button>
       <div class="note">Quality changes rebuild the current map.</div>`);
     $<HTMLSelectElement>('setQ').value = s.quality;
+    if (!IS_CRAZYGAMES) void this.renderAccountBox();
     $<HTMLSelectElement>('setGhost').value = s.ghostTarget === 'custom' ? 'pb' : s.ghostTarget;
     $<HTMLSelectElement>('setUnits').value = s.units;
     $<HTMLSelectElement>('setWeather').value = s.weather;
