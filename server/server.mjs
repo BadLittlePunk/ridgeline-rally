@@ -158,7 +158,7 @@ const clientIp = req => String(req.headers['x-forwarded-for'] || req.socket.remo
 let globalFails = 0, globalLockUntil = 0; // 20 wrong codes in an hour from anywhere closes admin login for an hour
 setInterval(() => { globalFails = 0; }, 3600e3).unref();
 const isAdmin = req => !!ADMIN_CODE && verify('admin', req.headers['x-admin-token']) === 'admin';
-const statOk = v => Number.isInteger(v) && v >= 1 && v <= 10;
+const statOk = v => Number.isInteger(v) && v >= 1 && v <= 30;
 const STAT_KEYS = ['speed', 'accel', 'boost', 'grip', 'handling', 'drift'];
 
 /** Ask Google whether an ID token is real and meant for this game. */

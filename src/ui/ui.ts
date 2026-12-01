@@ -28,9 +28,10 @@ function statBars(st: CarStats, vs?: CarStats) {
   return '<div class="stat-bars">' + STAT_NAMES.map(([k, label]) => {
     const v = st[k], d = vs ? v - vs[k] : 0;
     const delta = !vs || d === 0 ? '' : `<em class="${d > 0 ? 'up' : 'down'}">${d > 0 ? '+' : ''}${d}</em>`;
-    const ghost = vs && d < 0 ? `<i class="was" style="width:${vs[k] * 10}%"></i>` : '';
-    const gain = vs && d > 0 ? `<i class="gain" style="left:${vs[k] * 10}%;width:${d * 10}%"></i>` : '';
-    return `<div class="stat"><span>${label}</span><div class="bar">${ghost}<i class="val" style="width:${(vs && d > 0 ? vs[k] : v) * 10}%"></i>${gain}</div><b>${v}</b>${delta}</div>`;
+    const pc = (n: number) => Math.min(100, n * 10);
+    const ghost = vs && d < 0 ? `<i class="was" style="width:${pc(vs[k])}%"></i>` : '';
+    const gain = vs && d > 0 ? `<i class="gain" style="left:${pc(vs[k])}%;width:${Math.max(0, pc(v) - pc(vs[k]))}%"></i>` : '';
+    return `<div class="stat"><span>${label}</span><div class="bar">${ghost}<i class="val ${v > 10 ? 'over' : ''}" style="width:${pc(vs && d > 0 ? vs[k] : v)}%"></i>${gain}</div><b>${v}</b>${delta}</div>`;
   }).join('') + '</div>';
 }
 const statTotal = (s: CarStats) => STAT_NAMES.reduce((n, [k]) => n + s[k], 0);
@@ -794,7 +795,8 @@ export class UI {
       case 'body': {
         const mine = SHOP_CARS.filter(c => ownsCar(c.id));
         const cur = shopCar(look.body) ?? mine[0];
-        body.innerHTML = `<div class="car-card" style="grid-column:span 2"><div class="car-title"><b>${esc(cur.name)}</b><small>${esc(cur.kind)}</small></div>${statBars(cur.stats)}</div>`
+        const custom = store.profile.adminStats?.[cur.id];
+        body.innerHTML = `<div class="car-card" style="grid-column:span 2"><div class="car-title"><b>${esc(cur.name)}</b><small>${esc(cur.kind)}${custom ? ' · <span class="up">custom admin stats</span>' : ''}</small></div>${statBars(custom ?? cur.stats)}</div>`
           + mine.map(c => `<div class="gitem car-pick ${c.id === look.body ? 'on' : ''}" data-k="body" data-v="${c.id}" data-ok="true">${esc(c.name)}<small>${esc(c.kind)} · ${statSummary(c.stats)}</small></div>`).join('')
           + `<div class="note" style="grid-column:span 2">Want more? Buy cars in the shop: every car has its own speed, grip and drift.</div>`;
         break;

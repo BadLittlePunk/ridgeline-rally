@@ -36,6 +36,8 @@ export interface Profile {
   weeklies: string[];
   cash: number;
   owned: ShopBody[];                  // cars bought in the shop
+  /** admin: custom stats for your own cars only (times with them never reach leaderboards) */
+  adminStats?: Record<string, import('../vehicle/physics').CarStats>;
   supporter: boolean;                 // redeemed a supporter code (confirmed by the server)
 }
 

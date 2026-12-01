@@ -395,3 +395,6 @@ small.by { font-size: 0.72em; opacity: 0.8; font-weight: 600; margin-left: 4px; 
 .admin-body input[type=number], .admin-body select, .admin-gift input { background: var(--s3, #2a2f36); color: var(--snow, #f4f1e8); border: 1px solid var(--line); border-radius: 6px; padding: 5px 6px; font: 600 14px var(--body, sans-serif); }
 .adm-row input { font-variant-numeric: tabular-nums; }
 .adm-row input:focus, .admin-gift input:focus { outline: 2px solid var(--sun); outline-offset: -1px; }
+.stat .bar i.val.over { background: linear-gradient(90deg, #ff5ea8, #ffc42e); }
+.mycar { border: 1px solid var(--sun); border-radius: var(--r-s); padding: 10px; display: flex; flex-direction: column; gap: 8px; background: rgba(255,196,46,0.06); }
+.mycar .adm-row { grid-template-columns: 1.6fr repeat(6, 0.6fr); }

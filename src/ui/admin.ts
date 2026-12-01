@@ -3,6 +3,7 @@ import { api } from '../platform';
 import { SHOP_CARS } from '../vehicle/shopCars';
 import { STAT_NAMES, CarStats } from '../vehicle/physics';
 import { store, addCash, ACHIEVEMENTS } from '../game/storage';
+import { shopCar } from '../vehicle/shopCars';
 import { net } from '../game/net';
 import { CAR_DEFAULTS, carOverrides, applyCarOverrides, CarOverrides } from '../game/account';
 import { xpForLevel } from '../game/features';
@@ -76,16 +77,23 @@ async function render(host: AdminHost, body: HTMLElement) {
   }
   if (tab === 'cars') {
     const cars = SHOP_CARS;
-    body.innerHTML = `<div class="note left">Changes apply to every player (they load the new stats next time they open the game). 1 to 10 each.</div>
+    const mine = shopCar(store.profile.look.body) ?? SHOP_CARS[0];
+    const myStats = store.profile.adminStats?.[mine.id] ?? mine.stats;
+    body.innerHTML = `<div class="mycar"><b>Just my car: ${esc(mine.name)}${store.profile.adminStats?.[mine.id] ? ' <em class="up">(custom)</em>' : ''}</b>
+        <div class="adm-row head"><span></span>${STAT_NAMES.map(([, l]) => `<span>${l.slice(0, 5)}</span>`).join('')}</div>
+        <div class="adm-row" id="admMine"><span>Your stats</span>${STAT_NAMES.map(([k]) => `<input type="number" min="1" max="30" step="1" data-k="${k}" value="${myStats[k]}" />`).join('')}</div>
+        <div class="btn-row"><button class="btn primary" id="admSaveMine">Save for my car only</button><button class="btn" id="admClearMine">Clear</button></div>
+        <div class="note left">Only changes your own car on your save. Times set with custom stats are not saved or sent to leaderboards.</div></div>
+      <div class="note left">Below: changes for <b>every player</b> (they load them next time they open the game). 1 to 30 each; the normal range is 1 to 10.</div>
       <div class="admin-cars"><div class="adm-row head"><span>Car</span>${STAT_NAMES.map(([, l]) => `<span>${l.slice(0, 5)}</span>`).join('')}<span>Price</span></div>
-      ${cars.map(c => `<div class="adm-row" data-car="${c.id}"><span title="${esc(c.kind)}">${esc(c.name)}${carOverrides[c.id] ? ' <em>*</em>' : ''}</span>${STAT_NAMES.map(([k]) => `<input type="number" min="1" max="10" step="1" data-k="${k}" value="${c.stats[k]}" />`).join('')}<input type="number" min="0" step="100" data-k="price" value="${c.price}" class="price" /></div>`).join('')}</div>
+      ${cars.map(c => `<div class="adm-row" data-car="${c.id}"><span title="${esc(c.kind)}">${esc(c.name)}${carOverrides[c.id] ? ' <em>*</em>' : ''}</span>${STAT_NAMES.map(([k]) => `<input type="number" min="1" max="30" step="1" data-k="${k}" value="${c.stats[k]}" />`).join('')}<input type="number" min="0" step="100" data-k="price" value="${c.price}" class="price" /></div>`).join('')}</div>
       <div class="btn-row"><button class="btn primary" id="admSaveCars">Save for everyone</button><button class="btn" id="admResetCars">Reset all to default</button></div>`;
     const collect = (): CarOverrides => {
       const out: CarOverrides = {};
       body.querySelectorAll<HTMLElement>('.adm-row[data-car]').forEach(row => {
         const id = row.dataset.car!, d = CAR_DEFAULTS[id];
         const val = (k: string) => Math.round(Number((row.querySelector(`[data-k="${k}"]`) as HTMLInputElement).value));
-        const stats = Object.fromEntries(STAT_NAMES.map(([k]) => [k, Math.max(1, Math.min(10, val(k) || 1))])) as unknown as CarStats;
+        const stats = Object.fromEntries(STAT_NAMES.map(([k]) => [k, Math.max(1, Math.min(30, val(k) || 1))])) as unknown as CarStats;
         const price = Math.max(0, val('price') || 0);
         const e: CarOverrides[string] = {};
         if (STAT_NAMES.some(([k]) => stats[k] !== d.stats[k])) e.stats = stats;
@@ -93,6 +101,16 @@ async function render(host: AdminHost, body: HTMLElement) {
         if (e.stats || e.price !== undefined) out[id] = e;
       });
       return out;
+    };
+    document.getElementById('admSaveMine')!.onclick = () => {
+      const row = document.getElementById('admMine')!;
+      const stats = Object.fromEntries(STAT_NAMES.map(([k]) => [k, Math.max(1, Math.min(30, Math.round(Number((row.querySelector(`[data-k="${k}"]`) as HTMLInputElement).value)) || 1))])) as unknown as CarStats;
+      (store.profile.adminStats ??= {})[mine.id] = stats; store.saveProfile(); host.refreshCar();
+      host.toast(`Custom stats on your ${mine.name}`, 'Only your car; these times stay off the leaderboards'); refresh();
+    };
+    document.getElementById('admClearMine')!.onclick = () => {
+      if (store.profile.adminStats) delete store.profile.adminStats[mine.id];
+      store.saveProfile(); host.refreshCar(); host.toast(`${mine.name} back to normal stats`); refresh();
     };
     document.getElementById('admSaveCars')!.onclick = async () => { try { const d = await call('cars', { cars: collect() }); applyCarOverrides(d.cars); host.refreshCar(); host.toast('Car stats saved', `${Object.keys(d.cars).length} car(s) changed from default`); refresh(); } catch (e) { host.toast('Could not save', (e as Error).message); } };
     document.getElementById('admResetCars')!.onclick = async () => { try { await call('cars', { cars: {} }); applyCarOverrides({}); host.refreshCar(); host.toast('All cars back to default'); refresh(); } catch (e) { host.toast('Could not reset', (e as Error).message); } };
