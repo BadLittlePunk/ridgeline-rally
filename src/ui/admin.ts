@@ -30,12 +30,9 @@ const call = async (path: string, body?: unknown) => {
   return d;
 };
 
-let taps: number[] = [];
-/** Five quick taps on the logo opens the code prompt. */
+/** One click on the menu logo opens the admin code prompt (the server checks the code). */
 export function logoTap(host: AdminHost) {
-  const now = performance.now();
-  taps = taps.filter(t => now - t < 2500); taps.push(now);
-  if (taps.length >= 5) { taps = []; if (token()) openPanel(host); else openLogin(host); }
+  if (token()) openPanel(host); else openLogin(host);
 }
 
 function openLogin(host: AdminHost) {

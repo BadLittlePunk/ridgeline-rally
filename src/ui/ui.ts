@@ -102,7 +102,7 @@ export class UI {
     document.querySelectorAll<HTMLElement>('[data-emote]').forEach(b => b.onclick = () => this.game.mp.emote(b.dataset.emote!));
     setInterval(() => this.updateCountdown(), 1000);
     this.watchRecords();
-    // secret admin panel: tap the menu logo five times
+    // admin panel: click the menu logo
     const adminHost: AdminHost = {
       modal: (t, h) => this.openModal(t, h), close: () => this.closeModal(), toast: (t, s) => this.toast(t, s),
       boards: () => {
